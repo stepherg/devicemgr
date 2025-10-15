@@ -17,6 +17,8 @@ go.work
 # Compiled binary (built from cmd/devicemgr)
 /devicemgr
 /bin/
+__debug_*
+node_modules/
 
 # Dependency directories (tool dependencies)
 vendor/

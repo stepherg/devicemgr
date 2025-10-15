@@ -1,141 +1,469 @@
-# Device Management Layer
+# Device Management API (devicemgr)
 
-This package provides a *client-side*, additive Device Management Layer (DML) that unifies:
+A high-availability device management API layer that provides unified access to device configuration, status monitoring, command execution, firmware management, and event subscriptions. This service abstracts multiple backend services (xconfadmin, talaria, tr1d1um, argus) behind a consistent REST API with built-in clustering, failover, and resilience features.
 
-* Talaria runtime device presence (via HTTP polling)
-* Tr1d1um parameter GET/SET (WDMP construction client-side)
-* xconfadmin policy data (future phases)
+## Features
 
-## Current Scope
+### Core Capabilities
+- **Device Management**: List, query, and monitor connected devices
+- **Command Execution**: Execute commands on devices with exactly-once semantics
+- **Firmware Management**: Configure and manage firmware updates and rules
+- **Telemetry**: Manage telemetry profiles and data collection (V1 & V2)
+- **Webhooks**: Subscribe to device events and notifications
+- **RFC Features**: Remote Feature Control management
+- **DCM**: Device Configuration Management including log upload settings
+- **Lists Management**: MAC address lists and IP address groups
 
-### Phase 1 - Complete ✅
+### High Availability Features
+- **Clustered Deployment**: Run multiple instances with automatic coordination
+- **Redis-backed State**: Shared cluster state and health monitoring
+- **Quorum-based Operations**: Majority-based decision making
+- **Automatic Failover**: Seamless instance recovery
+- **Health Monitoring**: Continuous instance health checks
 
-* Core types (`types.go`)
-* Errors (`errors.go`)
-* Options + defaults (`options.go`)
-* Talaria device polling adapter with synthetic online/offline events (`runtime/device_adapter.go`)
-* WDMP payload builders (`translate/wdmp.go`)
-* DataModel adapter for Tr1d1um translation GET/SET (`runtime/datamodel_adapter.go`)
-* Firmware policy adapter (initial read-only methods) + policy type scaffolding (`policy/`)
-* Blizzard JSON-RPC adapter with WebSocket support (`runtime/blizzard_adapter.go`)
-* Discovery API server (`cmd/devicemgr/main.go`)
+### Resilience & Observability
+- **Circuit Breakers**: Protect against cascade failures
+- **Retry Logic**: Automatic retry with exponential backoff
+- **Timeouts**: Configurable request timeouts
+- **Prometheus Metrics**: Comprehensive operational metrics
+- **Structured Logging**: JSON-formatted logs with context
+- **Rate Limiting**: Request throttling and quota management
 
-### Phase 2 - Planned
-
-* Settings / Telemetry / Feature policy adapters (replace stubs)
-* Blizzard adapter enhancements (automatic reconnect with backoff, heartbeat/ping, metrics)
-* Caching layer with TTL and freshness tagging
-* Row/table WDMP operations (ADD_ROW, REPLACE_ROWS, DELETE_ROW)
-
-### Phase 3 - Future
-
-* Orchestrator for coordinating polling schedules
-* Structured logging and metrics instrumentation
-* OpenTelemetry tracing spans
-
-## Local Development
-
-Example instantiation:
-
-```go
-opts := devicemgr.DefaultOptions()
-opts.TalariaBaseURL = "http://localhost:6200"
-opts.Tr1d1umBaseURL = "http://localhost:6100/api/v3"
-opts.XconfAdminBaseURL = "http://localhost:9001"
-opts.Auth.Talaria = devicemgr.StaticAuth{Value: "Basic dXNlcjpwYXNz"}
-opts.Auth.Tr1d1um = devicemgr.StaticAuth{Value: "Basic dXNlcjpwYXNz"}
-opts.Auth.XconfAdmin = devicemgr.StaticAuth{Value: "Basic dXNlcjpwYXNz"}
-
-adapter := runtime.NewDeviceAdapter(opts.TalariaBaseURL, opts.Auth.Talaria)
-ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-ids, err := adapter.PollOnce(ctx)
-_ = ids; _ = err
-sub := adapter.Subscribe(32)
-// consume sub.C()
-
-// Data model GET
-dmAdapter, _ := runtime.NewDataModelAdapter(runtime.DataModelOptions{BaseURL: opts.Tr1d1umBaseURL, Service: "config", Auth: opts.Auth.Tr1d1um})
-gr, err := dmAdapter.Get(ctx, devicemgr.DeviceID("mac:112233445566"), []string{"Device.X.Sample"}, devicemgr.GetOptions{})
-_ = gr; _ = err
-
-// Data model SET
-_, _ = dmAdapter.Set(ctx, devicemgr.DeviceID("mac:112233445566"), []devicemgr.SetParameter{{Name: "Device.X.Sample", Value: 42}}, devicemgr.SetOptions{})
+## Architecture
 
 ```
+┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+│  devicemgr  │────▶│  devicemgr  │────▶│  devicemgr  │
+│  instance 1 │     │  instance 2 │     │  instance 3 │
+└──────┬──────┘     └──────┬──────┘     └──────┬──────┘
+       │                   │                   │
+       └───────────────────┴───────────────────┘
+                           │
+                    ┌──────▼──────┐
+                    │    Redis    │
+                    │  (Cluster   │
+                    │   State)    │
+                    └─────────────┘
+                           │
+       ┌───────────────────┼───────────────────┐
+       │                   │                   │
+┌──────▼──────┐    ┌──────▼──────┐    ┌──────▼──────┐
+│  Talaria    │    │  XConfAdmin │    │  Tr1d1um    │
+│  (Device    │    │  (Config    │    │  (Commands) │
+│   Status)   │    │   Mgmt)     │    │             │
+└─────────────┘    └─────────────┘    └─────────────┘
+       │                   │                   │
+       └───────────────────┴───────────────────┘
+                           │
+                    ┌──────▼──────┐
+                    │   Devices   │
+                    └─────────────┘
+```
 
-### Discovery API Server
+## Getting Started
 
-You can run the included discovery API server (assumes local Talaria with Basic auth token `dXNlcjpwYXNz`):
+### Prerequisites
+
+- Go 1.23.5 or later
+- Redis (for cluster state management)
+- Access to backend services:
+  - Talaria (device connectivity)
+  - XConfAdmin (configuration management)
+  - Tr1d1um (command execution)
+  - Argus (webhook storage, optional)
+
+### Installation
+
+1. Clone the repository:
+```bash
+git clone https://github.com/stepherg/devicemgr.git
+cd devicemgr
+```
+
+2. Install dependencies:
+```bash
+go mod download
+```
+
+3. Build the application:
+```bash
+go build -o devicemgr ./cmd/devicemgr
+```
+
+### Configuration
+
+Configure the service using environment variables or command-line flags:
+
+#### Environment Variables
 
 ```bash
-cd cmd/devicemgr
-go run .
+# API Server
+export API_PORT=8090
+export METRICS_PORT=9090
+
+# Cluster State
+export REDIS_ADDR=redis:6379
+
+# Backend Services
+export TALARIA_URL=http://talaria:6200
+export TALARIA_HEALTH_URL=http://talaria:6201
+export TR1D1UM_URL=http://tr1d1um:6300
+export XCONF_URL=http://xconfadmin:9000
+export ARGUS_URL=http://argus:6600
+
+# Authentication
+export BACKEND_AUTH_TOKEN=your_backend_token
+export API_KEYS_FILE=/path/to/api-keys.json
+
+# Logging
+export LOG_LEVEL=info
 ```
 
-Or build and run the binary:
+#### Command-Line Flags
 
 ```bash
-go build -o bin/devicemgr ./cmd/devicemgr
-./bin/devicemgr
+./devicemgr \
+  -api-port 8090 \
+  -metrics-port 9090 \
+  -redis-addr redis:6379 \
+  -log-level info \
+  -api-keys /path/to/api-keys.json \
+  -shutdown-timeout 30s
 ```
 
-Environment variables:
+### Running the Service
 
-* `DEVICEMGR_DISCOVERY_ADDR` - Listen address (default: `:8090`)
-* `DEVICEMGR_POLL_INTERVAL` - Polling interval (default: `15s`)
-
-## Next Steps
-
-1. Flesh out settings, telemetry, feature adapters (replace stubs)
-2. Introduce orchestrator coordinating runtime + policy fetch scheduling
-3. Add caching with TTL + stale allowances
-4. Instrument metrics and tracing spans
-5. Add row/table WDMP operations (Add/Replace/Delete rows)
-6. Add Blizzard adapter reconnect, jitter backoff, heartbeat pings, metrics
-
-## Blizzard JSON-RPC Adapter
-
-Experimental adapter enabling JSON-RPC calls and notifications via a gateway WebSocket path (e.g. a Parodus/WRP aware proxy).
-
-Basic usage:
-
-```go
-ba := runtime.NewBlizzardAdapter("wss://gateway/blizzard", "001122334455", "svc", devicemgr.StaticAuth{Value: "Bearer <token>"})
-ctx := context.Background()
-if err := ba.Connect(ctx); err != nil { panic(err) }
-defer ba.Close()
-
-sub := ba.Subscribe(16)
-go func() {
-    for evt := range sub.C() {
-        // evt.Payload will contain jsonrpcNotification
-    }
-}()
-
-res, err := ba.Call(ctx, runtime.BlizzardCall{Method: "Device.Ping", Params: map[string]any{"ts": time.Now().Unix()}})
-if err != nil { /* handle */ }
-if res.Error != nil { /* rpc level error */ }
-fmt.Println(string(res.Result))
+#### Standalone Mode
+```bash
+./devicemgr
 ```
 
-Current limitations:
+#### Clustered Mode
+Run multiple instances pointing to the same Redis instance:
 
-* No automatic reconnect/backoff
-* No heartbeat/ping; relies on underlying TCP
-* Basic close semantics (no graceful drain of pending calls on transient error)
+```bash
+# Instance 1
+./devicemgr -api-port 8090 -redis-addr redis:6379
 
-Implemented notification support: notifications now surface as `EventNotification`; request IDs are UUID v4.
+# Instance 2
+./devicemgr -api-port 8091 -redis-addr redis:6379
 
-Planned improvements:
+# Instance 3
+./devicemgr -api-port 8092 -redis-addr redis:6379
+```
 
-* Reconnect with exponential backoff & max jitter
-* Ping/pong liveness detection and metrics (in-flight count, latency histogram)
-* Optional WRP frame mode (bypass gateway) using `wrp-go`
-* Graceful pending-call cancellation on connection loss with structured error
-* Heartbeat control method integration (see contract doc)
+#### Docker Deployment
+```bash
+docker build -t devicemgr:latest .
+docker run -p 8090:8090 -p 9090:9090 \
+  -e REDIS_ADDR=redis:6379 \
+  -e TALARIA_URL=http://talaria:6200 \
+  devicemgr:latest
+```
 
-See `docs/blizzard_contract.md` for the evolving message contract.
+## API Documentation
+
+### Base URL
+```
+http://localhost:8090/api/v1
+```
+
+### Authentication
+
+API requests require authentication via API key in the `X-API-Key` header:
+
+```bash
+curl -H "X-API-Key: your-api-key" \
+  http://localhost:8090/api/v1/devices
+```
+
+### Key Endpoints
+
+#### Health & Status
+- `GET /api/v1/health` - Service health check
+- `GET /api/v1/ready` - Readiness probe
+- `GET /api/v1/metrics` - Prometheus metrics
+
+#### Devices
+- `GET /api/v1/devices` - List devices (paginated, filterable)
+- `GET /api/v1/devices/{deviceId}` - Get device information
+- `GET /api/v1/devices/{deviceId}/status` - Get device status
+
+#### Commands
+- `POST /api/v1/devices/{deviceId}/commands` - Execute command on device
+- `GET /api/v1/devices/{deviceId}/commands` - List device commands
+- `GET /api/v1/commands/{commandID}` - Get command status
+
+#### Firmware
+- `GET /api/v1/firmware/configs` - List firmware configurations
+- `POST /api/v1/firmware/configs` - Create firmware configuration
+- `GET /api/v1/firmware/rules` - List firmware rules
+- `POST /api/v1/firmware/rules` - Create firmware rule
+
+#### Webhooks
+- `GET /api/v1/webhooks` - List webhook subscriptions
+- `POST /api/v1/webhooks` - Create webhook subscription
+- `DELETE /api/v1/webhooks/{id}` - Delete webhook
+
+#### Telemetry
+- `GET /api/v1/telemetry/profiles` - List telemetry profiles (V1)
+- `GET /api/v2/telemetry/profiles` - List telemetry profiles (V2)
+- `POST /api/v2/telemetry/profiles` - Create telemetry profile
+
+#### Models & Environments
+- `GET /api/v1/models` - List device models
+- `GET /api/v1/environments` - List environments
+
+### Complete API Specification
+
+See [api/openapi.yaml](api/openapi.yaml) for the complete OpenAPI 3.0 specification.
+
+## Development
+
+### Project Structure
+
+```
+devicemgr/
+├── cmd/
+│   └── devicemgr/           # Main application entry point
+│       └── main.go
+├── internal/
+│   ├── api/                 # HTTP API layer
+│   │   ├── router.go        # Route configuration
+│   │   ├── handlers/        # Request handlers
+│   │   └── middleware/      # HTTP middleware
+│   ├── backend/             # Backend service clients
+│   │   ├── talaria/         # Talaria client
+│   │   ├── tr1d1um/         # Tr1d1um client
+│   │   ├── xconfadmin/      # XConfAdmin client
+│   │   └── argus/           # Argus client
+│   ├── cluster/             # Cluster coordination
+│   │   ├── coordinator.go   # Cluster coordinator
+│   │   ├── health.go        # Health monitoring
+│   │   └── state.go         # State management
+│   ├── device/              # Device registry
+│   ├── domain/              # Domain models
+│   ├── observability/       # Logging, metrics, tracing
+│   └── resilience/          # Circuit breakers, retries
+├── api/
+│   └── openapi.yaml         # OpenAPI specification
+└── go.mod
+```
+
+### Running Tests
+
+```bash
+# Run all tests
+go test ./...
+
+# Run tests with coverage
+go test -cover ./...
+
+# Run tests for specific package
+go test ./internal/api/handlers/...
+
+# Run with verbose output
+go test -v ./...
+```
+
+### Building
+
+```bash
+# Build for current platform
+go build -o devicemgr ./cmd/devicemgr
+
+# Build with optimizations
+go build -ldflags="-s -w" -o devicemgr ./cmd/devicemgr
+
+# Cross-compile for Linux
+GOOS=linux GOARCH=amd64 go build -o devicemgr-linux ./cmd/devicemgr
+```
+
+### Code Quality
+
+```bash
+# Format code
+go fmt ./...
+
+# Run linter (requires golangci-lint)
+golangci-lint run
+
+# Check for vulnerabilities
+go list -json -m all | nancy sleuth
+```
+
+## Monitoring
+
+### Prometheus Metrics
+
+Metrics are exposed on the metrics port (default: 9090) at `/metrics`:
+
+```bash
+curl http://localhost:9090/metrics
+```
+
+#### Key Metrics
+
+**HTTP Metrics:**
+- `http_requests_total` - Total HTTP requests
+- `http_request_duration_seconds` - Request duration histogram
+- `http_requests_in_flight` - Currently processing requests
+
+**Cluster Metrics:**
+- `cluster_instances_total` - Total cluster instances
+- `cluster_instances_healthy` - Healthy instances count
+- `cluster_has_quorum` - Quorum status (0/1)
+
+**Backend Metrics:**
+- `backend_requests_total` - Backend API calls
+- `backend_request_duration_seconds` - Backend call latency
+- `backend_errors_total` - Backend errors
+
+**Circuit Breaker Metrics:**
+- `circuit_breaker_state` - Circuit breaker state (open/closed/half-open)
+- `circuit_breaker_failures_total` - Total failures
+
+### Logging
+
+Structured JSON logs are written to stdout:
+
+```json
+{
+  "time": "2025-10-15T10:30:00Z",
+  "level": "info",
+  "msg": "request completed",
+  "method": "GET",
+  "path": "/api/v1/devices",
+  "status": 200,
+  "duration_ms": 45
+}
+```
+
+Log levels: `debug`, `info`, `warn`, `error`
+
+## Deployment
+
+### Kubernetes
+
+Example deployment with 3 replicas:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devicemgr
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: devicemgr
+  template:
+    metadata:
+      labels:
+        app: devicemgr
+    spec:
+      containers:
+      - name: devicemgr
+        image: devicemgr:latest
+        ports:
+        - containerPort: 8090
+          name: http
+        - containerPort: 9090
+          name: metrics
+        env:
+        - name: REDIS_ADDR
+          value: redis-service:6379
+        - name: LOG_LEVEL
+          value: info
+        livenessProbe:
+          httpGet:
+            path: /api/v1/health
+            port: 8090
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /api/v1/ready
+            port: 8090
+          initialDelaySeconds: 5
+          periodSeconds: 10
+```
+
+### Docker Compose
+
+```yaml
+version: '3.8'
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+  
+  devicemgr:
+    build: .
+    ports:
+      - "8090:8090"
+      - "9090:9090"
+    environment:
+      - REDIS_ADDR=redis:6379
+      - TALARIA_URL=http://talaria:6200
+      - XCONF_URL=http://xconfadmin:9000
+    depends_on:
+      - redis
+    deploy:
+      replicas: 3
+```
+
+## Troubleshooting
+
+### Common Issues
+
+**Cannot connect to Redis:**
+```bash
+# Check Redis connectivity
+redis-cli -h redis -p 6379 ping
+```
+
+**Backend service errors:**
+```bash
+# Check backend service health
+curl http://talaria:6201/health
+curl http://xconfadmin:9000/health
+```
+
+**Cluster not forming quorum:**
+- Ensure all instances can reach Redis
+- Verify instances are reporting healthy
+- Check `cluster_has_quorum` metric
+
+**High error rates:**
+- Check circuit breaker states
+- Review backend service health
+- Check rate limit configurations
+
+## Contributing
+
+1. Fork the repository
+2. Create a feature branch: `git checkout -b feature/my-feature`
+3. Make your changes and add tests
+4. Run tests: `go test ./...`
+5. Commit changes: `git commit -am 'Add new feature'`
+6. Push to branch: `git push origin feature/my-feature`
+7. Submit a pull request
 
 ## License
 
-Apache-2.0
+Apache License 2.0 - See LICENSE file for details
+
+## Contact
+
+- Repository: https://github.com/stepherg/devicemgr
+- Issues: https://github.com/stepherg/devicemgr/issues
+
+## Acknowledgments
+
+Built with:
+- [Go](https://golang.org/)
+- [Redis](https://redis.io/)
+- [Prometheus](https://prometheus.io/)
+- [Comcast WebPA](https://github.com/xmidt-org) ecosystem

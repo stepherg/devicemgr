@@ -1,0 +1,1342 @@
+openapi: 3.0.3
+info:
+  title: Device Management API
+  description: |
+    High-availability device management API layer that abstracts xconfadmin, talaria, and tr1d1um services.
+    
+    This API provides unified access to device configuration, status monitoring, command execution, 
+    firmware management, and webhook subscriptions. The API layer supports clustered deployment 
+    with automatic failover and exactly-once command execution semantics.
+  version: 1.0.0
+  contact:
+    name: DeviceMgr Team
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+
+servers:
+  - url: http://localhost:8090
+    description: Local development server
+
+tags:
+  - name: devices
+    description: Device management operations
+  - name: configuration
+    description: Device configuration operations
+  - name: commands
+    description: Device command execution
+  - name: firmware
+    description: Firmware management
+  - name: webhooks
+    description: Event webhook subscriptions
+  - name: models
+    description: Device models management
+  - name: environments
+    description: Deployment environments management
+  - name: health
+    description: Health and status endpoints
+  - name: lists
+    description: MAC address lists and IP address groups
+
+paths:
+  /api/v1/devices:
+    get:
+      tags: [devices]
+      summary: List devices
+      description: |
+        Retrieve a paginated list of devices with optional filtering and sorting.
+        Devices are automatically registered when first accessed through other endpoints.
+      operationId: listDevices
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of devices to return (default 50, max 500)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+        - name: offset
+          in: query
+          description: Number of devices to skip for pagination
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: connection_state
+          in: query
+          description: Filter by connection state
+          schema:
+            type: string
+            enum: [online, offline, unknown]
+        - name: sort
+          in: query
+          description: Sort field and direction (e.g., "last_seen:desc", "id:asc")
+          schema:
+            type: string
+            default: "last_seen:desc"
+        - name: search
+          in: query
+          description: Search devices by ID, model, or tags
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of devices retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/devices/{deviceId}:
+    get:
+      tags: [devices]
+      summary: Get device information
+      description: Retrieve device metadata including model, firmware version, and connection state
+      operationId: getDevice
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Device information retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/devices/{deviceId}/status:
+    get:
+      tags: [devices]
+      summary: Get device status
+      description: Retrieve real-time device operational status including uptime and statistics
+      operationId: getDeviceStatus
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Device status retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: Backend service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/devices/{deviceId}/config:
+    get:
+      tags: [configuration]
+      summary: Get device configuration
+      description: Retrieve current device configuration parameters
+      operationId: getDeviceConfig
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '200':
+          description: Configuration retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Configuration'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [configuration]
+      summary: Update device configuration
+      description: Update device configuration parameters with optimistic locking
+      operationId: updateDeviceConfig
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigurationUpdate'
+      responses:
+        '200':
+          description: Configuration updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Configuration'
+        '409':
+          description: Configuration version conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/devices/{deviceId}/commands:
+    post:
+      tags: [commands]
+      summary: Execute device command
+      description: Send command to device for execution with exactly-once semantics
+      operationId: executeCommand
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommandRequest'
+      responses:
+        '202':
+          description: Command accepted for execution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+    get:
+      tags: [commands]
+      summary: List device commands
+      description: Retrieve list of commands for device
+      operationId: listCommands
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/CommandStatus'
+          description: Filter by command status
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Commands retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Command'
+                  total:
+                    type: integer
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+
+  /api/v1/commands/{commandId}:
+    get:
+      tags: [commands]
+      summary: Get command status
+      description: Retrieve command execution status and result
+      operationId: getCommand
+      parameters:
+        - name: commandId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Command retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/firmware:
+    get:
+      tags: [firmware]
+      summary: List firmware versions
+      description: Retrieve available firmware versions
+      operationId: listFirmware
+      parameters:
+        - name: model
+          in: query
+          schema:
+            type: string
+          description: Filter by device model
+      responses:
+        '200':
+          description: Firmware versions retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FirmwareVersion'
+
+  /api/v1/webhooks:
+    get:
+      tags: [webhooks]
+      summary: List webhooks
+      description: Retrieve list of webhook subscriptions
+      operationId: listWebhooks
+      responses:
+        '200':
+          description: Webhooks retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Webhook'
+
+    post:
+      tags: [webhooks]
+      summary: Create webhook
+      description: Register new webhook subscription
+      operationId: createWebhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookRequest'
+      responses:
+        '201':
+          description: Webhook created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/webhooks/{webhookId}:
+    get:
+      tags: [webhooks]
+      summary: Get webhook
+      description: Retrieve webhook subscription details
+      operationId: getWebhook
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Webhook retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [webhooks]
+      summary: Update webhook
+      description: Update webhook subscription
+      operationId: updateWebhook
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookRequest'
+      responses:
+        '200':
+          description: Webhook updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+
+    delete:
+      tags: [webhooks]
+      summary: Delete webhook
+      description: Delete webhook subscription
+      operationId: deleteWebhook
+      parameters:
+        - name: webhookId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Webhook deleted successfully
+
+  /api/v1/models:
+    get:
+      tags: [models]
+      summary: List models
+      description: Retrieve all device models
+      operationId: listModels
+      responses:
+        '200':
+          description: Models retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Model'
+        '503':
+          description: Service unavailable
+    post:
+      tags: [models]
+      summary: Create model
+      description: Create a new device model
+      operationId: createModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelRequest'
+      responses:
+        '201':
+          description: Model created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+    put:
+      tags: [models]
+      summary: Update model
+      description: Update an existing device model
+      operationId: updateModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelRequest'
+      responses:
+        '200':
+          description: Model updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+
+  /api/v1/models/{id}:
+    get:
+      tags: [models]
+      summary: Get model
+      description: Retrieve a model by ID
+      operationId: getModel
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Model retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [models]
+      summary: Delete model
+      description: Delete a device model
+      operationId: deleteModel
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Model deleted successfully
+
+  /api/v1/environments:
+    get:
+      tags: [environments]
+      summary: List environments
+      description: Retrieve all environments
+      operationId: listEnvironments
+      responses:
+        '200':
+          description: Environments retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Environment'
+        '503':
+          description: Service unavailable
+    post:
+      tags: [environments]
+      summary: Create environment
+      description: Create a new environment
+      operationId: createEnvironment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentRequest'
+      responses:
+        '201':
+          description: Environment created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+    put:
+      tags: [environments]
+      summary: Update environment
+      description: Update an existing environment
+      operationId: updateEnvironment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentRequest'
+      responses:
+        '200':
+          description: Environment updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+
+  /api/v1/environments/{id}:
+    get:
+      tags: [environments]
+      summary: Get environment
+      description: Retrieve an environment by ID
+      operationId: getEnvironment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Environment retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [environments]
+      summary: Delete environment
+      description: Delete an environment
+      operationId: deleteEnvironment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Environment deleted successfully
+
+  /api/v1/health:
+    get:
+      tags: [health]
+      summary: Health check
+      description: Check if instance is healthy and can accept traffic
+      operationId: healthCheck
+      responses:
+        '200':
+          description: Instance is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: Instance is unhealthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /api/v1/ready:
+    get:
+      tags: [health]
+      summary: Readiness check
+      description: Check if instance is ready to serve requests
+      operationId: readinessCheck
+      responses:
+        '200':
+          description: Instance is ready
+        '503':
+          description: Instance is not ready
+
+  /api/v1/metrics:
+    get:
+      tags: [health]
+      summary: Prometheus metrics
+      description: Retrieve Prometheus metrics
+      operationId: getMetrics
+      responses:
+        '200':
+          description: Metrics retrieved successfully
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # ==================== Lists APIs (MAC and IP) ====================
+  /api/v1/lists/mac:
+    get:
+      tags: [lists]
+      summary: List MAC lists
+      operationId: listMacLists
+      responses:
+        '200':
+          description: MAC lists retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MacList'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [lists]
+      summary: Create MAC list
+      operationId: createMacList
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MacList'
+      responses:
+        '201':
+          description: MAC list created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MacList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/mac/{id}:
+    get:
+      tags: [lists]
+      summary: Get MAC list
+      operationId: getMacList
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: MAC list retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MacList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [lists]
+      summary: Delete MAC list
+      operationId: deleteMacList
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: MAC list deleted successfully
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/mac/{id}/add:
+    post:
+      tags: [lists]
+      summary: Add MAC addresses to list
+      operationId: addMacListEntries
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListDataChangeRequest'
+      responses:
+        '200':
+          description: Entries added successfully
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/mac/{id}/remove:
+    post:
+      tags: [lists]
+      summary: Remove MAC addresses from list
+      operationId: removeMacListEntries
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListDataChangeRequest'
+      responses:
+        '200':
+          description: Entries removed successfully
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/ip:
+    get:
+      tags: [lists]
+      summary: List IP address groups
+      operationId: listIPGroups
+      responses:
+        '200':
+          description: IP address groups retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IPAddressGroup'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [lists]
+      summary: Create IP address group
+      operationId: createIPGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IPAddressGroup'
+      responses:
+        '201':
+          description: IP address group created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IPAddressGroup'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/ip/{id}:
+    get:
+      tags: [lists]
+      summary: Get IP address group
+      operationId: getIPGroup
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: IP address group retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IPAddressGroup'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [lists]
+      summary: Delete IP address group
+      operationId: deleteIPGroup
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: IP address group deleted successfully
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/ip/{id}/add:
+    post:
+      tags: [lists]
+      summary: Add IP entries to group
+      operationId: addIPGroupEntries
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListDataChangeRequest'
+      responses:
+        '200':
+          description: Entries added successfully
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/lists/ip/{id}/remove:
+    post:
+      tags: [lists]
+      summary: Remove IP entries from group
+      operationId: removeIPGroupEntries
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListDataChangeRequest'
+      responses:
+        '200':
+          description: Entries removed successfully
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+
+components:
+  parameters:
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      description: Device unique identifier (MAC address without colons)
+      schema:
+        type: string
+        pattern: '^[a-fA-F0-9]{12}$'
+        example: '1a92dc221347'
+
+  schemas:
+    MacList:
+      type: object
+      required: [id, name, mac_addresses]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        mac_addresses:
+          type: array
+          items:
+            type: string
+            pattern: '^[0-9A-Fa-f]{2}(:?[0-9A-Fa-f]{2}){5}$'
+        application_type:
+          type: string
+          example: STB
+        properties:
+          type: object
+          additionalProperties: true
+        updated_at:
+          type: string
+          format: date-time
+
+    IPAddressGroup:
+      type: object
+      required: [id, name, ips]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        ips:
+          type: array
+          items:
+            type: string
+            description: IPv4/IPv6 address or CIDR range
+        application_type:
+          type: string
+          example: STB
+        properties:
+          type: object
+          additionalProperties: true
+        updated_at:
+          type: string
+          format: date-time
+
+    ListDataChangeRequest:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            type: string
+    DeviceList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+        total:
+          type: integer
+          description: Total number of devices matching the filter
+          example: 150
+        limit:
+          type: integer
+          description: Maximum number of items returned
+          example: 50
+        offset:
+          type: integer
+          description: Number of items skipped
+          example: 0
+        has_more:
+          type: boolean
+          description: Whether more results are available
+          example: true
+
+    Device:
+      type: object
+      required: [id, model, firmware_version, connection_state, last_seen]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-fA-F0-9]{12}$'
+          example: '1a92dc221347'
+        model:
+          type: string
+          example: 'RDK-X1'
+        firmware_version:
+          type: string
+          example: '1.2.3'
+        connection_state:
+          type: string
+          enum: [online, offline, unknown]
+        last_seen:
+          type: string
+          format: date-time
+        capabilities:
+          type: array
+          items:
+            type: string
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+
+    DeviceStatus:
+      type: object
+      required: [device_id, connection_state, uptime_seconds, retrieved_at]
+      properties:
+        device_id:
+          type: string
+        connection_state:
+          type: string
+          enum: [online, offline, unknown]
+        uptime_seconds:
+          type: integer
+          format: int64
+        bytes_sent:
+          type: integer
+          format: int64
+        bytes_received:
+          type: integer
+          format: int64
+        messages_sent:
+          type: integer
+          format: int64
+        messages_received:
+          type: integer
+          format: int64
+        last_ping_time:
+          type: string
+          format: date-time
+        retrieved_at:
+          type: string
+          format: date-time
+
+    Configuration:
+      type: object
+      required: [device_id, parameters, version, updated_at, source]
+      properties:
+        device_id:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+        source:
+          type: string
+          enum: [xconfadmin, tr1d1um]
+
+    ConfigurationUpdate:
+      type: object
+      required: [parameters, version]
+      properties:
+        parameters:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+          description: Current configuration version for optimistic locking
+
+    Command:
+      type: object
+      required: [id, device_id, type, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+        type:
+          type: string
+          example: 'reboot'
+        parameters:
+          type: object
+          additionalProperties: true
+        status:
+          $ref: '#/components/schemas/CommandStatus'
+        result:
+          $ref: '#/components/schemas/CommandResult'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+        timeout_at:
+          type: string
+          format: date-time
+
+    CommandStatus:
+      type: string
+      enum: [pending, executing, completed, failed, timed_out, cancelled]
+
+    CommandRequest:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+
+    CommandResult:
+      type: object
+      required: [success, message]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+        error:
+          $ref: '#/components/schemas/CommandError'
+
+    CommandError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+    FirmwareVersion:
+      type: object
+      required: [version, model, download_url, checksum, size_bytes, release_date]
+      properties:
+        version:
+          type: string
+          example: '2.0.1'
+        model:
+          type: string
+        download_url:
+          type: string
+          format: uri
+        checksum:
+          type: string
+          minLength: 64
+          maxLength: 64
+        size_bytes:
+          type: integer
+          format: int64
+        release_date:
+          type: string
+          format: date-time
+        mandatory:
+          type: boolean
+        release_notes:
+          type: string
+        min_previous_version:
+          type: string
+
+    Webhook:
+      type: object
+      required: [id, name, url, events, active, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 100
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+            enum: [device.online, device.offline, device.configured, device.firmware_updated, device.rebooted, device.error]
+        filters:
+          type: object
+          additionalProperties:
+            type: string
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+        failure_count:
+          type: integer
+        last_success_at:
+          type: string
+          format: date-time
+        last_failure_at:
+          type: string
+          format: date-time
+
+    WebhookRequest:
+      type: object
+      required: [name, url, events]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+            enum: [device.online, device.offline, device.configured, device.firmware_updated, device.rebooted, device.error]
+        filters:
+          type: object
+          additionalProperties:
+            type: string
+        secret:
+          type: string
+          minLength: 32
+        active:
+          type: boolean
+          default: true
+
+    Model:
+      type: object
+      required: [id, description]
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    ModelRequest:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+
+    Environment:
+      type: object
+      required: [id, description]
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    EnvironmentRequest:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+
+    HealthStatus:
+      type: object
+      required: [status, instance_id]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        instance_id:
+          type: string
+          format: uuid
+        uptime_seconds:
+          type: integer
+          format: int64
+        backend_health:
+          type: object
+          properties:
+            xconfadmin:
+              type: string
+              enum: [healthy, degraded, unhealthy]
+            talaria:
+              type: string
+              enum: [healthy, degraded, unhealthy]
+            tr1d1um:
+              type: string
+              enum: [healthy, degraded, unhealthy]
+
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+        request_id:
+          type: string
+          format: uuid
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    ValidationError:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+security: []
