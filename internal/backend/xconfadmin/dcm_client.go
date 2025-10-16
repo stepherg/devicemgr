@@ -3,10 +3,12 @@ package xconfadmin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/stepherg/devicemgr/internal/domain"
 )
@@ -75,8 +77,9 @@ func (c *Client) CreateDCMFormula(ctx context.Context, formula *domain.DCMFormul
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		c.logger.Error("failed to create dcm formula", "error", fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body)))
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		herr := &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
+		c.logger.Error("failed to create dcm formula", "status", resp.StatusCode, "body", string(body))
+		return herr
 	}
 
 	return nil
@@ -107,8 +110,14 @@ func (c *Client) GetDCMFormula(ctx context.Context, id string) (*domain.DCMFormu
 // UpdateDCMFormula updates an existing DCM formula
 func (c *Client) UpdateDCMFormula(ctx context.Context, id string, formula *domain.DCMFormula) error {
 	xconfFormula := DomainDCMFormulaToXConf(formula)
-	path := fmt.Sprintf(dcmFormulaByIDPath, id)
+	// XConf expects PUT to the base formula path (no ID in URL)
+	path := dcmFormulaPath
+	// DEBUG: Log the transformed payload for updates
+	if payload, err := json.MarshalIndent(xconfFormula, "", "  "); err == nil {
+		c.logger.Debug("updating dcm formula", "id", id, "payload", string(payload))
+	}
 	resp, err := c.baseClient.Put(ctx, path, xconfFormula)
+
 	if err != nil {
 		return fmt.Errorf("update dcm formula %s: %w", id, err)
 	}
@@ -116,7 +125,8 @@ func (c *Client) UpdateDCMFormula(ctx context.Context, id string, formula *domai
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		c.logger.Error("update dcm formula failed", "id", id, "status", resp.StatusCode, "body", string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	return nil
@@ -170,16 +180,36 @@ func (c *Client) BulkCreateDCMFormulas(ctx context.Context, formulas []*domain.D
 	for i, f := range formulas {
 		xconfFormulas[i] = DomainDCMFormulaToXConf(f)
 	}
-
+	// DEBUG: Log bulk payload
+	if payload, err := json.MarshalIndent(xconfFormulas, "", "  "); err == nil {
+		c.logger.Debug("bulk creating dcm formulas", "count", len(xconfFormulas), "payload", string(payload))
+	}
 	resp, err := c.baseClient.Post(ctx, dcmFormulaBulkPath, xconfFormulas)
 	if err != nil {
+		// Some upstreams close the connection on bulk endpoints; fallback to per-item create on EOF
+		if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "EOF") {
+			c.logger.Warn("bulk create EOF, falling back to per-item creates", "count", len(xconfFormulas))
+			var aggErrs []string
+			// IMPORTANT: use the original domain formulas slice to preserve rule/condition
+			for _, df := range formulas {
+				if e := c.CreateDCMFormula(ctx, df); e != nil {
+					aggErrs = append(aggErrs, e.Error())
+				}
+			}
+			if len(aggErrs) > 0 {
+				// Heuristic: treat aggregated per-item failures as a client error (400), so handlers
+				// can avoid mapping this to 500. Upstream error strings already contain statuses.
+				return &HTTPStatusError{StatusCode: http.StatusBadRequest, Body: strings.Join(aggErrs, "; ")}
+			}
+			return nil
+		}
 		return fmt.Errorf("bulk create dcm formulas: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	return nil
@@ -191,16 +221,41 @@ func (c *Client) BulkUpdateDCMFormulas(ctx context.Context, formulas []*domain.D
 	for i, f := range formulas {
 		xconfFormulas[i] = DomainDCMFormulaToXConf(f)
 	}
-
+	// DEBUG: Log bulk update payload
+	if payload, err := json.MarshalIndent(xconfFormulas, "", "  "); err == nil {
+		c.logger.Debug("bulk updating dcm formulas", "count", len(xconfFormulas), "payload", string(payload))
+	}
 	resp, err := c.baseClient.Put(ctx, dcmFormulaBulkPath, xconfFormulas)
 	if err != nil {
+		// Some upstreams close the connection on bulk endpoints; fallback to per-item update on EOF
+		if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "EOF") {
+			c.logger.Warn("bulk update EOF, falling back to per-item updates", "count", len(xconfFormulas))
+			var aggErrs []string
+			// Use the original domain slice so that IDs and names are preserved
+			for _, df := range formulas {
+				if df == nil {
+					continue
+				}
+				if strings.TrimSpace(df.ID) == "" {
+					aggErrs = append(aggErrs, fmt.Sprintf("missing id for formula name=%s", df.Name))
+					continue
+				}
+				if e := c.UpdateDCMFormula(ctx, df.ID, df); e != nil {
+					aggErrs = append(aggErrs, e.Error())
+				}
+			}
+			if len(aggErrs) > 0 {
+				return &HTTPStatusError{StatusCode: http.StatusBadRequest, Body: strings.Join(aggErrs, "; ")}
+			}
+			return nil
+		}
 		return fmt.Errorf("bulk update dcm formulas: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	return nil
@@ -281,18 +336,33 @@ func (c *Client) GetLogUploadSettings(ctx context.Context, id string) (*domain.L
 // UpdateLogUploadSettings updates existing log upload settings
 func (c *Client) UpdateLogUploadSettings(ctx context.Context, id string, settings *domain.LogUploadSettings) error {
 	xconfSettings := DomainLogUploadSettingsToXConf(settings)
-	path := fmt.Sprintf(logUploadSettingsByIDPath, id)
+	// Some upstreams expect PUT to the base path without ID. Try base first.
+	path := logUploadSettingsPath
 	resp, err := c.baseClient.Put(ctx, path, xconfSettings)
 	if err != nil {
 		return fmt.Errorf("update log upload settings %s: %w", id, err)
 	}
+	// If base path update is not allowed, fall back to ID-specific path
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotFound {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		pathWithID := fmt.Sprintf(logUploadSettingsByIDPath, id)
+		resp2, err2 := c.baseClient.Put(ctx, pathWithID, xconfSettings)
+		if err2 != nil {
+			return fmt.Errorf("update log upload settings %s (fallback): %w", id, err2)
+		}
+		defer resp2.Body.Close()
+		if resp2.StatusCode != http.StatusOK {
+			body2, _ := io.ReadAll(resp2.Body)
+			return &HTTPStatusError{StatusCode: resp2.StatusCode, Body: string(body2)}
+		}
+		return nil
+	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
-
 	return nil
 }
 
@@ -376,7 +446,7 @@ func (c *Client) CreateUploadRepository(ctx context.Context, repo *domain.Upload
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	return nil
@@ -407,18 +477,33 @@ func (c *Client) GetUploadRepository(ctx context.Context, id string) (*domain.Up
 // UpdateUploadRepository updates an existing upload repository
 func (c *Client) UpdateUploadRepository(ctx context.Context, id string, repo *domain.UploadRepository) error {
 	xconfRepo := DomainUploadRepositoryToXConf(repo)
-	path := fmt.Sprintf(uploadRepositoryByIDPath, id)
+	// Some upstreams expect PUT to the base path without ID. Try base first.
+	path := uploadRepositoryPath
 	resp, err := c.baseClient.Put(ctx, path, xconfRepo)
 	if err != nil {
 		return fmt.Errorf("update upload repository %s: %w", id, err)
 	}
+	// If base path update is not allowed, fall back to ID-specific path
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotFound {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		pathWithID := fmt.Sprintf(uploadRepositoryByIDPath, id)
+		resp2, err2 := c.baseClient.Put(ctx, pathWithID, xconfRepo)
+		if err2 != nil {
+			return fmt.Errorf("update upload repository %s (fallback): %w", id, err2)
+		}
+		defer resp2.Body.Close()
+		if resp2.StatusCode != http.StatusOK {
+			body2, _ := io.ReadAll(resp2.Body)
+			return &HTTPStatusError{StatusCode: resp2.StatusCode, Body: string(body2)}
+		}
+		return nil
+	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
-
 	return nil
 }
 
@@ -502,7 +587,7 @@ func (c *Client) CreateDeviceSettings(ctx context.Context, settings *domain.Devi
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 
 	return nil
@@ -533,18 +618,32 @@ func (c *Client) GetDeviceSettings(ctx context.Context, id string) (*domain.Devi
 // UpdateDeviceSettings updates existing device settings
 func (c *Client) UpdateDeviceSettings(ctx context.Context, id string, settings *domain.DeviceSettings) error {
 	xconfSettings := DomainDeviceSettingsToXConf(settings)
-	path := fmt.Sprintf(deviceSettingsByIDPath, id)
+	// Some upstreams expect PUT to base path; try base first, then fallback to ID path
+	path := deviceSettingsPath
 	resp, err := c.baseClient.Put(ctx, path, xconfSettings)
 	if err != nil {
 		return fmt.Errorf("update device settings %s: %w", id, err)
 	}
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotFound {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		pathWithID := fmt.Sprintf(deviceSettingsByIDPath, id)
+		resp2, err2 := c.baseClient.Put(ctx, pathWithID, xconfSettings)
+		if err2 != nil {
+			return fmt.Errorf("update device settings %s (fallback): %w", id, err2)
+		}
+		defer resp2.Body.Close()
+		if resp2.StatusCode != http.StatusOK {
+			body2, _ := io.ReadAll(resp2.Body)
+			return &HTTPStatusError{StatusCode: resp2.StatusCode, Body: string(body2)}
+		}
+		return nil
+	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
-
 	return nil
 }
 

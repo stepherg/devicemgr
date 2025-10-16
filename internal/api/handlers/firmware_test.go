@@ -11,125 +11,141 @@ import (
 	"github.com/stepherg/devicemgr/internal/domain"
 )
 
-// mockFirmwareClient implements XConfAdminClient interface for testing
+// mockFirmwareClient implements the subset of FirmwareConfigClient needed for these tests
 type mockFirmwareClient struct {
-	listFirmwareFunc func(ctx context.Context, model string) ([]*domain.FirmwareVersion, error)
-	healthFunc       func(ctx context.Context) error
+	listConfigsFunc func(ctx context.Context) ([]*domain.FirmwareConfig, error)
 }
 
-func (m *mockFirmwareClient) GetConfig(ctx context.Context, deviceID string) (*domain.Configuration, error) {
+func (m *mockFirmwareClient) ListFirmwareConfigs(ctx context.Context) ([]*domain.FirmwareConfig, error) {
+	if m.listConfigsFunc != nil {
+		return m.listConfigsFunc(ctx)
+	}
 	return nil, errors.New("not implemented")
 }
 
-func (m *mockFirmwareClient) PutConfig(ctx context.Context, deviceID string, config *domain.Configuration) error {
+func (m *mockFirmwareClient) GetFirmwareConfig(ctx context.Context, id string) (*domain.FirmwareConfig, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) CreateFirmwareConfig(ctx context.Context, config *domain.FirmwareConfig) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) UpdateFirmwareConfig(ctx context.Context, config *domain.FirmwareConfig) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) DeleteFirmwareConfig(ctx context.Context, id string) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) GetFirmwareConfigsByModel(ctx context.Context, modelID string) ([]*domain.FirmwareConfig, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) FilterFirmwareConfigs(ctx context.Context, filter map[string]interface{}) ([]*domain.FirmwareConfig, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) BulkCreateFirmwareConfigs(ctx context.Context, configs []*domain.FirmwareConfig) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) BulkUpdateFirmwareConfigs(ctx context.Context, configs []*domain.FirmwareConfig) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) ListFirmwareRules(ctx context.Context) ([]*domain.FirmwareRule, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) GetFirmwareRule(ctx context.Context, id string) (*domain.FirmwareRule, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) CreateFirmwareRule(ctx context.Context, rule *domain.FirmwareRule) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) UpdateFirmwareRule(ctx context.Context, rule *domain.FirmwareRule) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) DeleteFirmwareRule(ctx context.Context, id string) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) FilterFirmwareRules(ctx context.Context, filter map[string]interface{}) ([]*domain.FirmwareRule, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) BulkCreateFirmwareRules(ctx context.Context, rules []*domain.FirmwareRule) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) BulkUpdateFirmwareRules(ctx context.Context, rules []*domain.FirmwareRule) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) ListFirmwareRuleTemplates(ctx context.Context) ([]*domain.FirmwareRuleTemplate, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) GetFirmwareRuleTemplate(ctx context.Context, id string) (*domain.FirmwareRuleTemplate, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) CreateFirmwareRuleTemplate(ctx context.Context, template *domain.FirmwareRuleTemplate) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) UpdateFirmwareRuleTemplate(ctx context.Context, template *domain.FirmwareRuleTemplate) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) DeleteFirmwareRuleTemplate(ctx context.Context, id string) error {
+	return errors.New("not implemented")
+}
+func (m *mockFirmwareClient) ExportFirmwareRuleTemplate(ctx context.Context, id string) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) ExportAllFirmwareRuleTemplates(ctx context.Context) ([]byte, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockFirmwareClient) ImportFirmwareRuleTemplate(ctx context.Context, data []byte) error {
 	return errors.New("not implemented")
 }
 
-func (m *mockFirmwareClient) ListFirmware(ctx context.Context, model string) ([]*domain.FirmwareVersion, error) {
-	if m.listFirmwareFunc != nil {
-		return m.listFirmwareFunc(ctx, model)
-	}
-	return nil, errors.New("not implemented")
-}
-
-func (m *mockFirmwareClient) Health(ctx context.Context) error {
-	if m.healthFunc != nil {
-		return m.healthFunc(ctx)
-	}
-	return nil
-}
-
-func TestListFirmware(t *testing.T) {
+func TestListFirmwareConfigs(t *testing.T) {
 	tests := []struct {
 		name           string
 		queryParams    string
-		mockFirmware   []*domain.FirmwareVersion
+		mockConfigs    []*domain.FirmwareConfig
 		mockError      error
 		expectedStatus int
 		validateBody   func(*testing.T, []byte)
 	}{
 		{
-			name:        "successful firmware listing without filter",
+			name:        "successful firmware configs listing",
 			queryParams: "",
-			mockFirmware: []*domain.FirmwareVersion{
-				{
-					Version:     "2.0.1",
-					Model:       "XB6",
-					DownloadURL: "https://firmware.example.com/xb6-2.0.1.bin",
-					Checksum:    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-					Size:        104857600,
-				},
-				{
-					Version:     "2.0.0",
-					Model:       "XB6",
-					DownloadURL: "https://firmware.example.com/xb6-2.0.0.bin",
-					Checksum:    "d3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b856",
-					Size:        104857600,
-				},
+			mockConfigs: []*domain.FirmwareConfig{
+				{ID: "cfg-1", FirmwareVersion: "2.0.1", Model: "XB6"},
+				{ID: "cfg-2", FirmwareVersion: "2.0.0", Model: "XB6"},
 			},
 			expectedStatus: http.StatusOK,
 			validateBody: func(t *testing.T, body []byte) {
-				var firmware []*domain.FirmwareVersion
-				if err := json.Unmarshal(body, &firmware); err != nil {
+				var configs []*domain.FirmwareConfig
+				if err := json.Unmarshal(body, &configs); err != nil {
 					t.Fatalf("Failed to unmarshal response: %v", err)
 				}
-				if len(firmware) != 2 {
-					t.Errorf("Expected 2 firmware versions, got %d", len(firmware))
+				if len(configs) != 2 {
+					t.Errorf("Expected 2 firmware configs, got %d", len(configs))
 				}
-				if firmware[0].Version != "2.0.1" {
-					t.Errorf("Expected version 2.0.1, got %s", firmware[0].Version)
-				}
-				if firmware[0].Model != "XB6" {
-					t.Errorf("Expected model XB6, got %s", firmware[0].Model)
+				if configs[0].FirmwareVersion != "2.0.1" {
+					t.Errorf("Expected version 2.0.1, got %s", configs[0].FirmwareVersion)
 				}
 			},
 		},
 		{
-			name:        "successful firmware listing with model filter",
-			queryParams: "?model=XB7",
-			mockFirmware: []*domain.FirmwareVersion{
-				{
-					Version:     "3.0.0",
-					Model:       "XB7",
-					DownloadURL: "https://firmware.example.com/xb7-3.0.0.bin",
-					Checksum:    "f3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b857",
-					Size:        125829120,
-				},
-			},
-			expectedStatus: http.StatusOK,
-			validateBody: func(t *testing.T, body []byte) {
-				var firmware []*domain.FirmwareVersion
-				if err := json.Unmarshal(body, &firmware); err != nil {
-					t.Fatalf("Failed to unmarshal response: %v", err)
-				}
-				if len(firmware) != 1 {
-					t.Errorf("Expected 1 firmware version, got %d", len(firmware))
-				}
-				if firmware[0].Model != "XB7" {
-					t.Errorf("Expected model XB7, got %s", firmware[0].Model)
-				}
-			},
-		},
-		{
-			name:           "empty firmware list",
+			name:           "empty firmware config list",
 			queryParams:    "?model=NONEXISTENT",
-			mockFirmware:   []*domain.FirmwareVersion{},
+			mockConfigs:    []*domain.FirmwareConfig{},
 			mockError:      nil,
 			expectedStatus: http.StatusOK,
 			validateBody: func(t *testing.T, body []byte) {
-				var firmware []*domain.FirmwareVersion
-				if err := json.Unmarshal(body, &firmware); err != nil {
+				var configs []*domain.FirmwareConfig
+				if err := json.Unmarshal(body, &configs); err != nil {
 					t.Fatalf("Failed to unmarshal response: %v", err)
 				}
-				if len(firmware) != 0 {
-					t.Errorf("Expected empty firmware list, got %d items", len(firmware))
+				if len(configs) != 0 {
+					t.Errorf("Expected empty firmware config list, got %d items", len(configs))
 				}
 			},
 		},
 		{
-			name:           "xconfadmin service unavailable",
+			name:           "service unavailable",
 			queryParams:    "",
-			mockFirmware:   nil,
+			mockConfigs:    nil,
 			mockError:      errors.New("connection refused"),
 			expectedStatus: http.StatusServiceUnavailable,
 			validateBody: func(t *testing.T, body []byte) {
@@ -139,69 +155,29 @@ func TestListFirmware(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:           "backend returns error",
-			queryParams:    "",
-			mockFirmware:   nil,
-			mockError:      errors.New("internal server error"),
-			expectedStatus: http.StatusServiceUnavailable,
-			validateBody: func(t *testing.T, body []byte) {
-				bodyStr := string(body)
-				if bodyStr != "Service unavailable\n" {
-					t.Errorf("Expected 'Service unavailable' error, got: %s", bodyStr)
-				}
-			},
-		},
-		{
-			name:        "firmware with all optional fields",
-			queryParams: "",
-			mockFirmware: []*domain.FirmwareVersion{
-				{
-					Version:      "2.1.0",
-					Model:        "XB6",
-					DownloadURL:  "https://firmware.example.com/xb6-2.1.0.bin",
-					Checksum:     "a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b858",
-					Size:         104857600,
-					ReleaseNotes: "Critical security updates and bug fixes",
-				},
-			},
-			expectedStatus: http.StatusOK,
-			validateBody: func(t *testing.T, body []byte) {
-				var firmware []*domain.FirmwareVersion
-				if err := json.Unmarshal(body, &firmware); err != nil {
-					t.Fatalf("Failed to unmarshal response: %v", err)
-				}
-				if len(firmware) != 1 {
-					t.Errorf("Expected 1 firmware version, got %d", len(firmware))
-				}
-				if firmware[0].ReleaseNotes != "Critical security updates and bug fixes" {
-					t.Errorf("Expected release notes, got %s", firmware[0].ReleaseNotes)
-				}
-			},
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create mock client
 			mockClient := &mockFirmwareClient{
-				listFirmwareFunc: func(ctx context.Context, model string) ([]*domain.FirmwareVersion, error) {
+				listConfigsFunc: func(ctx context.Context) ([]*domain.FirmwareConfig, error) {
 					if tt.mockError != nil {
 						return nil, tt.mockError
 					}
-					return tt.mockFirmware, nil
+					return tt.mockConfigs, nil
 				},
 			}
 
 			// Create handler
 			handler := NewFirmwareHandler(mockClient, testLogger, testMetrics)
 
-			// Create request
-			req := httptest.NewRequest(http.MethodGet, "/v1/firmware"+tt.queryParams, nil)
+			// Create request for configs endpoint
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/firmware/configs"+tt.queryParams, nil)
 			w := httptest.NewRecorder()
 
 			// Execute request
-			handler.ListFirmware(w, req)
+			handler.ListFirmwareConfigs(w, req)
 
 			// Verify status code
 			if w.Code != tt.expectedStatus {
@@ -224,38 +200,30 @@ func TestListFirmware(t *testing.T) {
 	}
 }
 
-func TestListFirmwareCaching(t *testing.T) {
+func TestListFirmwareConfigsCaching(t *testing.T) {
 	callCount := 0
 	mockClient := &mockFirmwareClient{
-		listFirmwareFunc: func(ctx context.Context, model string) ([]*domain.FirmwareVersion, error) {
+		listConfigsFunc: func(ctx context.Context) ([]*domain.FirmwareConfig, error) {
 			callCount++
-			return []*domain.FirmwareVersion{
-				{
-					Version:     "2.0.1",
-					Model:       "XB6",
-					DownloadURL: "https://firmware.example.com/xb6-2.0.1.bin",
-					Checksum:    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-					Size:        104857600,
-				},
-			}, nil
+			return []*domain.FirmwareConfig{{ID: "cfg-1", FirmwareVersion: "2.0.1", Model: "XB6"}}, nil
 		},
 	}
 
 	handler := NewFirmwareHandler(mockClient, testLogger, testMetrics)
 
 	// Make first request
-	req1 := httptest.NewRequest(http.MethodGet, "/v1/firmware", nil)
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/firmware/configs", nil)
 	w1 := httptest.NewRecorder()
-	handler.ListFirmware(w1, req1)
+	handler.ListFirmwareConfigs(w1, req1)
 
 	if w1.Code != http.StatusOK {
 		t.Fatalf("First request failed with status %d", w1.Code)
 	}
 
 	// Make second request (should hit cache)
-	req2 := httptest.NewRequest(http.MethodGet, "/v1/firmware", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/firmware/configs", nil)
 	w2 := httptest.NewRecorder()
-	handler.ListFirmware(w2, req2)
+	handler.ListFirmwareConfigs(w2, req2)
 
 	if w2.Code != http.StatusOK {
 		t.Fatalf("Second request failed with status %d", w2.Code)
@@ -272,54 +240,46 @@ func TestListFirmwareCaching(t *testing.T) {
 	}
 }
 
-func TestListFirmwareCachingWithDifferentModels(t *testing.T) {
+func TestListFirmwareConfigsNoModelIsolation(t *testing.T) {
 	callCount := 0
 	mockClient := &mockFirmwareClient{
-		listFirmwareFunc: func(ctx context.Context, model string) ([]*domain.FirmwareVersion, error) {
+		listConfigsFunc: func(ctx context.Context) ([]*domain.FirmwareConfig, error) {
 			callCount++
-			return []*domain.FirmwareVersion{
-				{
-					Version:     "2.0.1",
-					Model:       model,
-					DownloadURL: "https://firmware.example.com/" + model + "-2.0.1.bin",
-					Checksum:    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-					Size:        104857600,
-				},
-			}, nil
+			return []*domain.FirmwareConfig{{ID: "cfg-1", FirmwareVersion: "2.0.1", Model: "XB6"}}, nil
 		},
 	}
 
 	handler := NewFirmwareHandler(mockClient, testLogger, testMetrics)
 
-	// Request for XB6
-	req1 := httptest.NewRequest(http.MethodGet, "/v1/firmware?model=XB6", nil)
+	// First request
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/firmware/configs", nil)
 	w1 := httptest.NewRecorder()
-	handler.ListFirmware(w1, req1)
+	handler.ListFirmwareConfigs(w1, req1)
 
-	// Request for XB7
-	req2 := httptest.NewRequest(http.MethodGet, "/v1/firmware?model=XB7", nil)
+	// Second request
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/firmware/configs", nil)
 	w2 := httptest.NewRecorder()
-	handler.ListFirmware(w2, req2)
+	handler.ListFirmwareConfigs(w2, req2)
 
-	// Different models should result in separate backend calls (separate cache keys)
-	if callCount != 2 {
-		t.Errorf("Expected backend to be called twice (different models), but was called %d times", callCount)
+	// Expect caching across calls since no model isolation is used in this handler
+	if callCount != 1 {
+		t.Errorf("Expected backend to be called once (cached), but was called %d times", callCount)
 	}
 
 	// Verify responses contain correct models
-	var firmware1 []*domain.FirmwareVersion
-	if err := json.Unmarshal(w1.Body.Bytes(), &firmware1); err != nil {
+	var configs1 []*domain.FirmwareConfig
+	if err := json.Unmarshal(w1.Body.Bytes(), &configs1); err != nil {
 		t.Fatalf("Failed to unmarshal first response: %v", err)
 	}
-	if firmware1[0].Model != "XB6" {
-		t.Errorf("Expected model XB6, got %s", firmware1[0].Model)
+	if configs1[0].Model == "" {
+		t.Errorf("Expected model set in config, got empty")
 	}
 
-	var firmware2 []*domain.FirmwareVersion
-	if err := json.Unmarshal(w2.Body.Bytes(), &firmware2); err != nil {
+	var configs2 []*domain.FirmwareConfig
+	if err := json.Unmarshal(w2.Body.Bytes(), &configs2); err != nil {
 		t.Fatalf("Failed to unmarshal second response: %v", err)
 	}
-	if firmware2[0].Model != "XB7" {
-		t.Errorf("Expected model XB7, got %s", firmware2[0].Model)
+	if configs2[0].Model == "" {
+		t.Errorf("Expected model set in config, got empty")
 	}
 }

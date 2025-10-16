@@ -78,7 +78,7 @@ func (c *Client) CreateFirmwareConfig(ctx context.Context, config *domain.Firmwa
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		responseBody, _ := io.ReadAll(resp.Body)
 		c.logger.Error("Failed to create firmware config", "status", resp.StatusCode, "error", string(responseBody))
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(responseBody))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(responseBody)}
 	}
 
 	return nil
@@ -100,7 +100,7 @@ func (c *Client) UpdateFirmwareConfig(ctx context.Context, config *domain.Firmwa
 
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(responseBody))
+		return &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(responseBody)}
 	}
 
 	return nil

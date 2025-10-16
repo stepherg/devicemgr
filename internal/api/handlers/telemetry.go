@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	xconf "github.com/stepherg/devicemgr/internal/backend/xconfadmin"
 	"github.com/stepherg/devicemgr/internal/domain"
 	"github.com/stepherg/devicemgr/internal/observability"
-	"github.com/google/uuid"
 )
 
 // TelemetryClient defines the interface for telemetry operations
@@ -425,8 +425,8 @@ func (h *TelemetryHandler) CreateProfile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Validate URL format
-	if _, err := url.Parse(req.UploadURL); err != nil {
+	// Validate URL format: require scheme and host
+	if parsed, err := url.Parse(req.UploadURL); err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		http.Error(w, "Invalid upload URL format", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return

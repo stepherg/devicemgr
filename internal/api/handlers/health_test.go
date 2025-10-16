@@ -47,7 +47,7 @@ func TestHealthEndpoint(t *testing.T) {
 			handler.SetHealthStatus(tt.healthStatus)
 
 			// Create request
-			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
 			rec := httptest.NewRecorder()
 
 			// Call handler
@@ -139,7 +139,7 @@ func TestReadyEndpoint(t *testing.T) {
 			handler.SetBackendHealth(tt.backendHealth)
 
 			// Create request
-			req := httptest.NewRequest(http.MethodGet, "/ready", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/ready", nil)
 			rec := httptest.NewRecorder()
 
 			// Call handler
@@ -241,9 +241,9 @@ func TestBackendHealthCheck(t *testing.T) {
 			// Check backend health
 			var health string
 			if backend != nil {
-				health = handler.CheckBackendHealth(backend.URL)
+				health = handler.CheckBackendHealth(&BackendConfig{URL: backend.URL, HealthURL: backend.URL, HealthPaths: []string{"/"}})
 			} else {
-				health = handler.CheckBackendHealth("http://invalid:9999")
+				health = handler.CheckBackendHealth(&BackendConfig{URL: "http://invalid:9999", HealthPaths: []string{"/health"}})
 			}
 
 			// Verify health status

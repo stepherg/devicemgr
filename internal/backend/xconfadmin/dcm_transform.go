@@ -171,7 +171,7 @@ func DomainLogUploadSettingsToXConf(d *domain.LogUploadSettings) *LogUploadSetti
 		ModeToGetLogFiles:  d.ModeToGetLogFiles,
 		UploadRepositoryID: repoID,
 		Updated:            updated,
-		ApplicationType:    "STB", // Default application type (uppercase required by XConf)
+		ApplicationType:    "stb", // Default application type (lowercase required by XConf)
 	}
 }
 
@@ -234,7 +234,7 @@ func DomainUploadRepositoryToXConf(d *domain.UploadRepository) *UploadRepository
 		URL:             d.URL,
 		Protocol:        d.Protocol,
 		Updated:         updated,
-		ApplicationType: "STB", // Default application type (uppercase required by XConf)
+		ApplicationType: "stb",
 	}
 }
 
@@ -266,8 +266,36 @@ func DomainDeviceSettingsToXConf(d *domain.DeviceSettings) *DeviceSettings {
 	}
 
 	var schedule *UploadSchedule
-	// Note: domain.DeviceSettings doesn't have a schedule field in your model
-	// If it did, we'd transform it here
+	// Attempt to map schedule from generic properties if provided under key 'schedule'
+	if d.Properties != nil {
+		if raw, ok := d.Properties["schedule"].(map[string]interface{}); ok {
+			us := &UploadSchedule{}
+			if v, ok := raw["type"].(string); ok {
+				us.Type = v
+			}
+			if v, ok := raw["expression"].(string); ok {
+				us.Expression = v
+			}
+			if v, ok := raw["timeWindowMinutes"].(float64); ok {
+				us.TimeWindowMinutes = int(v)
+			}
+			if v, ok := raw["timeZone"].(string); ok {
+				us.TimeZone = v
+			} else {
+				us.TimeZone = "UTC"
+			}
+			if v, ok := raw["startDate"].(string); ok {
+				us.StartDate = v
+			}
+			if v, ok := raw["endDate"].(string); ok {
+				us.EndDate = v
+			}
+			// Only set if at least one meaningful field is present
+			if us.Type != "" || us.Expression != "" || us.TimeWindowMinutes != 0 {
+				schedule = us
+			}
+		}
+	}
 
 	var updated int64
 	if !d.UpdatedAt.IsZero() {
@@ -281,7 +309,7 @@ func DomainDeviceSettingsToXConf(d *domain.DeviceSettings) *DeviceSettings {
 		CheckOnReboot:   d.CheckOnReboot,
 		Schedule:        schedule,
 		Updated:         updated,
-		ApplicationType: "STB", // Default application type (uppercase required by XConf)
+		ApplicationType: "stb",
 	}
 }
 

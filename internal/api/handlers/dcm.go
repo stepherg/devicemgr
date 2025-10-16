@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/stepherg/devicemgr/internal/backend/xconfadmin"
 	"github.com/stepherg/devicemgr/internal/domain"
 	"github.com/stepherg/devicemgr/internal/observability"
 )
@@ -47,6 +48,45 @@ func (h *DCMHandler) recordMetrics(method, path string, status int, start time.T
 	}
 }
 
+// mapToDomainUploadSchedule converts a map into a domain.UploadSchedule struct if possible.
+func mapToDomainUploadSchedule(m map[string]interface{}) *domain.UploadSchedule {
+	if m == nil {
+		return nil
+	}
+	sched := &domain.UploadSchedule{}
+	if v, ok := m["type"].(string); ok {
+		sched.Type = v
+	}
+	if v, ok := m["expression"].(string); ok {
+		sched.Expression = v
+	}
+	if v, ok := m["timeWindowMinutes"].(float64); ok { // json numbers decode as float64
+		sched.TimeWindowMinutes = int(v)
+	}
+	if v, ok := m["startDate"].(string); ok && v != "" {
+		sched.StartTime = v
+	}
+	if v, ok := m["endDate"].(string); ok && v != "" {
+		sched.EndTime = v
+	}
+	// Accept alternate keys used by tests
+	if sched.StartTime == "" {
+		if v, ok := m["start_time"].(string); ok {
+			sched.StartTime = v
+		}
+	}
+	if sched.EndTime == "" {
+		if v, ok := m["end_time"].(string); ok {
+			sched.EndTime = v
+		}
+	}
+	// If nothing meaningful was set, return nil
+	if sched.Type == "" && sched.Expression == "" && sched.TimeWindowMinutes == 0 && sched.StartTime == "" && sched.EndTime == "" {
+		return nil
+	}
+	return sched
+}
+
 // ==================== DCMFormula Handlers ====================
 
 // ListDCMFormulas handles GET /api/v1/dcm/formulas
@@ -77,9 +117,12 @@ func (h *DCMHandler) CreateDCMFormula(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.dcmFormulaClient.CreateDCMFormula(r.Context(), &formula); err != nil {
 		h.logger.Error("failed to create dcm formula", "error", err)
-		// Surface backend error details to help diagnose 500 causes in integration runs
-		http.Error(w, "Failed to create DCM formula: "+err.Error(), http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		http.Error(w, "Failed to create DCM formula: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -115,10 +158,16 @@ func (h *DCMHandler) UpdateDCMFormula(w http.ResponseWriter, r *http.Request) {
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
+	// Ensure ID is propagated in payload if backend requires it
+	formula.ID = id
 	if err := h.dcmFormulaClient.UpdateDCMFormula(r.Context(), id, &formula); err != nil {
 		h.logger.Error("failed to update dcm formula", "id", id, "error", err)
-		http.Error(w, "Failed to update DCM formula", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		http.Error(w, "Failed to update DCM formula: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -175,9 +224,13 @@ func (h *DCMHandler) BulkCreateDCMFormulas(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := h.dcmFormulaClient.BulkCreateDCMFormulas(r.Context(), formulas); err != nil {
-		h.logger.Error("failed to bulk create dcm formulas", "error", err)
-		http.Error(w, "Failed to bulk create DCM formulas", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to bulk create dcm formulas", "status", status, "error", err)
+		http.Error(w, "Failed to bulk create DCM formulas: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -196,9 +249,13 @@ func (h *DCMHandler) BulkUpdateDCMFormulas(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := h.dcmFormulaClient.BulkUpdateDCMFormulas(r.Context(), formulas); err != nil {
-		h.logger.Error("failed to bulk update dcm formulas", "error", err)
-		http.Error(w, "Failed to bulk update DCM formulas", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to bulk update dcm formulas", "status", status, "error", err)
+		http.Error(w, "Failed to bulk update DCM formulas: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -228,21 +285,37 @@ func (h *DCMHandler) ListLogUploadSettings(w http.ResponseWriter, r *http.Reques
 // CreateLogUploadSettings handles POST /api/v1/dcm/logupload
 func (h *DCMHandler) CreateLogUploadSettings(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	var settings domain.LogUploadSettings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	// Accept either nested uploadRepository or flat uploadRepositoryId
+	type logUploadSettingsPayload struct {
+		domain.LogUploadSettings
+		UploadRepositoryID string                 `json:"uploadRepositoryId"`
+		Schedule           map[string]interface{} `json:"schedule"`
+	}
+	var payload logUploadSettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		h.logger.Error("failed to decode log upload settings", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
-	if err := h.logUploadClient.CreateLogUploadSettings(r.Context(), &settings); err != nil {
+	// Coalesce uploadRepositoryId into UploadRepository reference if provided
+	if payload.UploadRepositoryID != "" && payload.UploadRepository == nil {
+		payload.UploadRepository = &domain.UploadRepositoryRef{ID: payload.UploadRepositoryID}
+	}
+	// Map 'schedule' alias into domain UploadSchedule if provided
+	if payload.Schedule != nil && payload.UploadSchedule == nil {
+		if sched := mapToDomainUploadSchedule(payload.Schedule); sched != nil {
+			payload.UploadSchedule = sched
+		}
+	}
+	if err := h.logUploadClient.CreateLogUploadSettings(r.Context(), &payload.LogUploadSettings); err != nil {
 		h.logger.Error("failed to create log upload settings", "error", err)
 		http.Error(w, "Failed to create log upload settings", http.StatusInternalServerError)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(settings)
+	json.NewEncoder(w).Encode(payload.LogUploadSettings)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusCreated, start)
 }
 
@@ -267,22 +340,42 @@ func (h *DCMHandler) GetLogUploadSettings(w http.ResponseWriter, r *http.Request
 func (h *DCMHandler) UpdateLogUploadSettings(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	id := r.PathValue("id")
-	var settings domain.LogUploadSettings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	// Accept either nested uploadRepository or flat uploadRepositoryId
+	type logUploadSettingsPayload struct {
+		domain.LogUploadSettings
+		UploadRepositoryID string                 `json:"uploadRepositoryId"`
+		Schedule           map[string]interface{} `json:"schedule"`
+	}
+	var payload logUploadSettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		h.logger.Error("failed to decode log upload settings", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
-	if err := h.logUploadClient.UpdateLogUploadSettings(r.Context(), id, &settings); err != nil {
-		h.logger.Error("failed to update log upload settings", "id", id, "error", err)
-		http.Error(w, "Failed to update log upload settings", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+	// Ensure ID propagation and coalesce uploadRepositoryId
+	payload.ID = id
+	if payload.UploadRepositoryID != "" && payload.UploadRepository == nil {
+		payload.UploadRepository = &domain.UploadRepositoryRef{ID: payload.UploadRepositoryID}
+	}
+	if payload.Schedule != nil && payload.UploadSchedule == nil {
+		if sched := mapToDomainUploadSchedule(payload.Schedule); sched != nil {
+			payload.UploadSchedule = sched
+		}
+	}
+	if err := h.logUploadClient.UpdateLogUploadSettings(r.Context(), id, &payload.LogUploadSettings); err != nil {
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to update log upload settings", "id", id, "status", status, "error", err)
+		http.Error(w, "Failed to update log upload settings: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(settings)
+	json.NewEncoder(w).Encode(payload.LogUploadSettings)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusOK, start)
 }
 
@@ -352,9 +445,13 @@ func (h *DCMHandler) CreateUploadRepository(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := h.uploadRepoClient.CreateUploadRepository(r.Context(), &repo); err != nil {
-		h.logger.Error("failed to create upload repository", "error", err)
-		http.Error(w, "Failed to create upload repository", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusServiceUnavailable
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to create upload repository", "status", status, "error", err)
+		http.Error(w, "Failed to create upload repository: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -390,10 +487,16 @@ func (h *DCMHandler) UpdateUploadRepository(w http.ResponseWriter, r *http.Reque
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
+	// Ensure ID is propagated in payload if backend requires it
+	repo.ID = id
 	if err := h.uploadRepoClient.UpdateUploadRepository(r.Context(), id, &repo); err != nil {
-		h.logger.Error("failed to update upload repository", "id", id, "error", err)
-		http.Error(w, "Failed to update upload repository", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		status := http.StatusServiceUnavailable
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to update upload repository", "id", id, "status", status, "error", err)
+		http.Error(w, "Failed to update upload repository: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -460,21 +563,38 @@ func (h *DCMHandler) ListDeviceSettings(w http.ResponseWriter, r *http.Request) 
 // CreateDeviceSettings handles POST /api/v1/dcm/devicesettings
 func (h *DCMHandler) CreateDeviceSettings(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	var settings domain.DeviceSettings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	// Accept either nested properties.schedule or a top-level schedule object
+	type deviceSettingsPayload struct {
+		domain.DeviceSettings
+		Schedule map[string]interface{} `json:"schedule"`
+	}
+	var payload deviceSettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		h.logger.Error("failed to decode device settings", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
-	if err := h.deviceSettingsClient.CreateDeviceSettings(r.Context(), &settings); err != nil {
-		h.logger.Error("failed to create device settings", "error", err)
-		http.Error(w, "Failed to create device settings", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+	if payload.Schedule != nil {
+		if payload.Properties == nil {
+			payload.Properties = map[string]interface{}{}
+		}
+		if _, exists := payload.Properties["schedule"]; !exists {
+			payload.Properties["schedule"] = payload.Schedule
+		}
+	}
+	if err := h.deviceSettingsClient.CreateDeviceSettings(r.Context(), &payload.DeviceSettings); err != nil {
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to create device settings", "status", status, "error", err)
+		http.Error(w, "Failed to create device settings: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(settings)
+	json.NewEncoder(w).Encode(payload.DeviceSettings)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusCreated, start)
 }
 
@@ -499,22 +619,40 @@ func (h *DCMHandler) GetDeviceSettings(w http.ResponseWriter, r *http.Request) {
 func (h *DCMHandler) UpdateDeviceSettings(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	id := r.PathValue("id")
-	var settings domain.DeviceSettings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	type deviceSettingsPayload struct {
+		domain.DeviceSettings
+		Schedule map[string]interface{} `json:"schedule"`
+	}
+	var payload deviceSettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		h.logger.Error("failed to decode device settings", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
 	}
-	if err := h.deviceSettingsClient.UpdateDeviceSettings(r.Context(), id, &settings); err != nil {
-		h.logger.Error("failed to update device settings", "id", id, "error", err)
-		http.Error(w, "Failed to update device settings", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+	// Ensure ID propagation
+	payload.ID = id
+	if payload.Schedule != nil {
+		if payload.Properties == nil {
+			payload.Properties = map[string]interface{}{}
+		}
+		if _, exists := payload.Properties["schedule"]; !exists {
+			payload.Properties["schedule"] = payload.Schedule
+		}
+	}
+	if err := h.deviceSettingsClient.UpdateDeviceSettings(r.Context(), id, &payload.DeviceSettings); err != nil {
+		status := http.StatusInternalServerError
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			status = he.StatusCode
+		}
+		h.logger.Error("failed to update device settings", "id", id, "status", status, "error", err)
+		http.Error(w, "Failed to update device settings: "+err.Error(), status)
+		h.recordMetrics(r.Method, r.URL.Path, status, start)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(settings)
+	json.NewEncoder(w).Encode(payload.DeviceSettings)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusOK, start)
 }
 

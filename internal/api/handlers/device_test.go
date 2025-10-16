@@ -11,54 +11,62 @@ import (
 	"time"
 
 	"github.com/stepherg/devicemgr/internal/backend/talaria"
+	"github.com/stepherg/devicemgr/internal/backend/tr1d1um"
+	"github.com/stepherg/devicemgr/internal/device"
 	"github.com/stepherg/devicemgr/internal/domain"
 )
+
+// Note: handlers expect context key "deviceID" (string) as set by router
 
 // T058: Contract test for GET /devices/{deviceId}
 func TestGetDevice(t *testing.T) {
 	tests := []struct {
 		name           string
 		deviceID       string
-		mockResponse   *talaria.DeviceInfoResponse
+		mockResponse   interface{}
 		mockStatusCode int
 		wantStatus     int
 		wantError      bool
 		checkResponse  func(t *testing.T, body string)
 	}{
 		{
-			name:     "valid device with colon-separated MAC",
-			deviceID: "11:22:33:44:55:66",
-			mockResponse: &talaria.DeviceInfoResponse{
-				ID:              "11:22:33:44:55:66",
-				Model:           "RDK-X1",
-				FirmwareVersion: "1.2.3",
-				ConnectionState: "online",
-				LastSeen:        time.Now(),
-				Capabilities:    []string{"config", "reboot"},
-				Tags:            map[string]string{"location": "datacenter-1"},
+			name:     "valid device with normalized MAC",
+			deviceID: "112233445566",
+			mockResponse: &talaria.DeviceListResponse{ // We will marshal manually in server
+				Devices: []talaria.DeviceListItem{
+					{
+						ID:      "mac:112233445566",
+						Pending: 0,
+						Statistics: talaria.DeviceListStatistics{
+							BytesSent:        10,
+							MessagesSent:     1,
+							BytesReceived:    20,
+							MessagesReceived: 2,
+							ConnectedAt:      time.Now(),
+							UpTime:           "1h0m0s",
+						},
+					},
+				},
 			},
 			mockStatusCode: http.StatusOK,
 			wantStatus:     http.StatusOK,
 			wantError:      false,
 			checkResponse: func(t *testing.T, body string) {
-				var device domain.Device
-				if err := json.Unmarshal([]byte(body), &device); err != nil {
+				var got device.Device
+				if err := json.Unmarshal([]byte(body), &got); err != nil {
 					t.Fatalf("Failed to unmarshal response: %v", err)
 				}
-				if device.ID != "11:22:33:44:55:66" {
-					t.Errorf("Expected device ID 11:22:33:44:55:66, got %s", device.ID)
+				if got.ID != "112233445566" {
+					t.Errorf("Expected device ID 112233445566, got %s", got.ID)
 				}
-				if device.Model != "RDK-X1" {
-					t.Errorf("Expected model RDK-X1, got %s", device.Model)
-				}
-				if device.ConnectionState != domain.ConnectionStateOnline {
-					t.Errorf("Expected connection state online, got %s", device.ConnectionState)
+				if got.ConnectionState != "online" {
+					t.Errorf("Expected connection state online, got %s", got.ConnectionState)
 				}
 			},
 		},
 		{
 			name:           "device not found",
-			deviceID:       "99:99:99:99:99:99",
+			deviceID:       "999999999999",
 			mockResponse:   nil,
 			mockStatusCode: http.StatusNotFound,
 			wantStatus:     http.StatusNotFound,
@@ -84,7 +92,7 @@ func TestGetDevice(t *testing.T) {
 		},
 		{
 			name:           "backend service unavailable (circuit breaker open)",
-			deviceID:       "11:22:33:44:55:66",
+			deviceID:       "112233445566",
 			mockResponse:   nil,
 			mockStatusCode: http.StatusServiceUnavailable,
 			wantStatus:     http.StatusServiceUnavailable,
@@ -101,14 +109,13 @@ func TestGetDevice(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create mock Talaria server
 			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Verify request path
-				expectedPath := fmt.Sprintf("/api/v2/device/%s", tt.deviceID)
-				if r.URL.Path != expectedPath {
-					t.Errorf("Expected path %s, got %s", expectedPath, r.URL.Path)
+				// Device handler's Talaria client calls /api/v2/devices
+				if r.URL.Path != "/api/v2/devices" {
+					t.Errorf("Expected path /api/v2/devices, got %s", r.URL.Path)
 				}
-
 				w.WriteHeader(tt.mockStatusCode)
 				if tt.mockResponse != nil {
+					// Marshal the list response
 					json.NewEncoder(w).Encode(tt.mockResponse)
 				}
 			}))
@@ -124,7 +131,10 @@ func TestGetDevice(t *testing.T) {
 			}
 
 			// Create device handler
-			handler := NewDeviceHandler(talariaClient, logger, testMetrics) // Create test request
+			// Use nil tr1d1um client and nil registry for this unit-level test
+			var trClient *tr1d1um.Client = nil
+			var registry *device.Registry = nil
+			handler := NewDeviceHandler(talariaClient, trClient, registry, logger, testMetrics)
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/devices/%s", tt.deviceID), nil)
 			req = req.WithContext(context.WithValue(req.Context(), "deviceID", tt.deviceID))
 
@@ -160,17 +170,18 @@ func TestGetDeviceStatus(t *testing.T) {
 	}{
 		{
 			name:     "valid device status",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			mockResponse: &talaria.DeviceStatsResponse{
-				DeviceID:         "11:22:33:44:55:66",
-				ConnectionState:  "online",
-				UptimeSeconds:    86400,
-				BytesSent:        1048576,
-				BytesReceived:    2097152,
-				MessagesSent:     100,
-				MessagesReceived: 150,
-				LastPingTime:     time.Now().Add(-10 * time.Second),
-				RetrievedAt:      time.Now(),
+				DeviceID: "11:22:33:44:55:66",
+				Pending:  0,
+				Statistics: talaria.DeviceStatistics{
+					BytesSent:        1048576,
+					MessagesSent:     100,
+					BytesReceived:    2097152,
+					MessagesReceived: 150,
+					ConnectedAt:      time.Now().Add(-10 * time.Second),
+					UpTime:           "24h0m0s",
+				},
 			},
 			mockStatusCode: http.StatusOK,
 			wantStatus:     http.StatusOK,
@@ -180,8 +191,8 @@ func TestGetDeviceStatus(t *testing.T) {
 				if err := json.Unmarshal([]byte(body), &status); err != nil {
 					t.Fatalf("Failed to unmarshal response: %v", err)
 				}
-				if status.DeviceID != "11:22:33:44:55:66" {
-					t.Errorf("Expected device ID 11:22:33:44:55:66, got %s", status.DeviceID)
+				if status.DeviceID != "112233445566" {
+					t.Errorf("Expected device ID 112233445566, got %s", status.DeviceID)
 				}
 				if status.ConnectionState != domain.ConnectionStateOnline {
 					t.Errorf("Expected connection state online, got %s", status.ConnectionState)
@@ -193,7 +204,7 @@ func TestGetDeviceStatus(t *testing.T) {
 		},
 		{
 			name:           "device not found",
-			deviceID:       "99:99:99:99:99:99",
+			deviceID:       "999999999999",
 			mockResponse:   nil,
 			mockStatusCode: http.StatusNotFound,
 			wantStatus:     http.StatusNotFound,
@@ -206,7 +217,7 @@ func TestGetDeviceStatus(t *testing.T) {
 		},
 		{
 			name:           "circuit breaker open",
-			deviceID:       "11:22:33:44:55:66",
+			deviceID:       "112233445566",
 			mockResponse:   nil,
 			mockStatusCode: http.StatusServiceUnavailable,
 			wantStatus:     http.StatusServiceUnavailable,
@@ -225,7 +236,7 @@ func TestGetDeviceStatus(t *testing.T) {
 			callCount := 0
 			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				callCount++
-				expectedPath := fmt.Sprintf("/api/v2/device/%s/stat", tt.deviceID)
+				expectedPath := fmt.Sprintf("/api/v2/device/%s/stat", "mac:"+tt.deviceID)
 				if r.URL.Path != expectedPath {
 					t.Errorf("Expected path %s, got %s", expectedPath, r.URL.Path)
 				}
@@ -247,7 +258,9 @@ func TestGetDeviceStatus(t *testing.T) {
 			}
 
 			// Create device handler
-			handler := NewDeviceHandler(talariaClient, logger, testMetrics)
+			var trClient *tr1d1um.Client = nil
+			var registry *device.Registry = nil
+			handler := NewDeviceHandler(talariaClient, trClient, registry, logger, testMetrics)
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/devices/%s/status", tt.deviceID), nil)
 			req = req.WithContext(context.WithValue(req.Context(), "deviceID", tt.deviceID))
 			w := httptest.NewRecorder()
@@ -280,15 +293,16 @@ func TestDeviceStatusCaching(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		status := &talaria.DeviceStatsResponse{
-			DeviceID:         "11:22:33:44:55:66",
-			ConnectionState:  "online",
-			UptimeSeconds:    86400,
-			BytesSent:        1048576,
-			BytesReceived:    2097152,
-			MessagesSent:     100,
-			MessagesReceived: 150,
-			LastPingTime:     time.Now().Add(-10 * time.Second),
-			RetrievedAt:      time.Now(),
+			DeviceID: "11:22:33:44:55:66",
+			Pending:  0,
+			Statistics: talaria.DeviceStatistics{
+				BytesSent:        1048576,
+				MessagesSent:     100,
+				BytesReceived:    2097152,
+				MessagesReceived: 150,
+				ConnectedAt:      time.Now().Add(-10 * time.Second),
+				UpTime:           "24h0m0s",
+			},
 		}
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(status)
@@ -305,9 +319,11 @@ func TestDeviceStatusCaching(t *testing.T) {
 	}
 
 	// Create device handler
-	handler := NewDeviceHandler(talariaClient, logger, testMetrics)
+	var trClient *tr1d1um.Client = nil
+	var registry *device.Registry = nil
+	handler := NewDeviceHandler(talariaClient, trClient, registry, logger, testMetrics)
 
-	deviceID := "11:22:33:44:55:66"
+	deviceID := "112233445566"
 
 	// First request: should call backend (cache miss)
 	req1 := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/devices/%s/status", deviceID), nil)
@@ -386,10 +402,12 @@ func TestDeviceStatusCircuitBreaker(t *testing.T) {
 					return
 				}
 				status := &talaria.DeviceStatsResponse{
-					DeviceID:        "11:22:33:44:55:66",
-					ConnectionState: "online",
-					UptimeSeconds:   86400,
-					RetrievedAt:     time.Now(),
+					DeviceID: "11:22:33:44:55:66",
+					Pending:  0,
+					Statistics: talaria.DeviceStatistics{
+						UpTime:      "24h0m0s",
+						ConnectedAt: time.Now(),
+					},
 				}
 				w.WriteHeader(http.StatusOK)
 				json.NewEncoder(w).Encode(status)
@@ -403,12 +421,14 @@ func TestDeviceStatusCircuitBreaker(t *testing.T) {
 				t.Fatalf("Failed to create Talaria client: %v", err)
 			}
 
-			handler := NewDeviceHandler(talariaClient, logger, testMetrics)
+			var trClient *tr1d1um.Client = nil
+			var registry *device.Registry = nil
+			handler := NewDeviceHandler(talariaClient, trClient, registry, logger, testMetrics)
 
 			// Trigger failures to open circuit breaker
 			for i := 0; i < tt.failureCount; i++ {
-				req := httptest.NewRequest(http.MethodGet, "/devices/11:22:33:44:55:66/status", nil)
-				req = req.WithContext(context.WithValue(req.Context(), "deviceID", "11:22:33:44:55:66"))
+				req := httptest.NewRequest(http.MethodGet, "/devices/112233445566/status", nil)
+				req = req.WithContext(context.WithValue(req.Context(), "deviceID", "112233445566"))
 				w := httptest.NewRecorder()
 				handler.GetDeviceStatus(w, req)
 			}
@@ -417,8 +437,8 @@ func TestDeviceStatusCircuitBreaker(t *testing.T) {
 			callCountAfterFailures := callCount
 
 			// Now test the expected behavior
-			req := httptest.NewRequest(http.MethodGet, "/devices/11:22:33:44:55:66/status", nil)
-			req = req.WithContext(context.WithValue(req.Context(), "deviceID", "11:22:33:44:55:66"))
+			req := httptest.NewRequest(http.MethodGet, "/devices/112233445566/status", nil)
+			req = req.WithContext(context.WithValue(req.Context(), "deviceID", "112233445566"))
 			w := httptest.NewRecorder()
 			handler.GetDeviceStatus(w, req)
 

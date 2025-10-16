@@ -63,7 +63,7 @@ func TestExecuteCommand(t *testing.T) {
 	}{
 		{
 			name:     "successful_command_execution",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			requestBody: map[string]interface{}{
 				"type": "reboot",
 				"parameters": map[string]interface{}{
@@ -72,7 +72,7 @@ func TestExecuteCommand(t *testing.T) {
 			},
 			mockCommand: &domain.Command{
 				ID:       "550e8400-e29b-41d4-a716-446655440000",
-				DeviceID: "11:22:33:44:55:66",
+				DeviceID: "112233445566",
 				Type:     "reboot",
 				Parameters: map[string]interface{}{
 					"reason": "user_request",
@@ -95,7 +95,7 @@ func TestExecuteCommand(t *testing.T) {
 		},
 		{
 			name:     "missing_command_type",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			requestBody: map[string]interface{}{
 				"parameters": map[string]interface{}{},
 			},
@@ -104,7 +104,7 @@ func TestExecuteCommand(t *testing.T) {
 		},
 		{
 			name:     "empty_command_type",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			requestBody: map[string]interface{}{
 				"type": "",
 			},
@@ -113,14 +113,14 @@ func TestExecuteCommand(t *testing.T) {
 		},
 		{
 			name:           "malformed_JSON_request",
-			deviceID:       "11:22:33:44:55:66",
+			deviceID:       "112233445566",
 			requestBody:    `{invalid json}`,
 			expectedStatus: http.StatusBadRequest,
 			expectedInBody: "invalid",
 		},
 		{
 			name:     "backend_service_unavailable",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			requestBody: map[string]interface{}{
 				"type": "reboot",
 			},
@@ -282,18 +282,18 @@ func TestListCommands(t *testing.T) {
 	}{
 		{
 			name:     "list_all_commands",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			mockCommands: []*domain.Command{
 				{
 					ID:        "cmd-1",
-					DeviceID:  "11:22:33:44:55:66",
+					DeviceID:  "112233445566",
 					Type:      "reboot",
 					Status:    domain.CommandStatusCompleted,
 					CreatedAt: time.Now(),
 				},
 				{
 					ID:        "cmd-2",
-					DeviceID:  "11:22:33:44:55:66",
+					DeviceID:  "112233445566",
 					Type:      "config_change",
 					Status:    domain.CommandStatusPending,
 					CreatedAt: time.Now(),
@@ -305,14 +305,14 @@ func TestListCommands(t *testing.T) {
 		},
 		{
 			name:     "filter_by_status",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			queryParams: map[string]string{
 				"status": "pending",
 			},
 			mockCommands: []*domain.Command{
 				{
 					ID:        "cmd-2",
-					DeviceID:  "11:22:33:44:55:66",
+					DeviceID:  "112233445566",
 					Type:      "config_change",
 					Status:    domain.CommandStatusPending,
 					CreatedAt: time.Now(),
@@ -324,7 +324,7 @@ func TestListCommands(t *testing.T) {
 		},
 		{
 			name:     "pagination",
-			deviceID: "11:22:33:44:55:66",
+			deviceID: "112233445566",
 			queryParams: map[string]string{
 				"limit":  "10",
 				"offset": "0",
@@ -342,7 +342,7 @@ func TestListCommands(t *testing.T) {
 		},
 		{
 			name:           "service_unavailable",
-			deviceID:       "11:22:33:44:55:66",
+			deviceID:       "112233445566",
 			mockError:      fmt.Errorf("service unavailable"),
 			expectedStatus: http.StatusServiceUnavailable,
 			expectedInBody: "service unavailable",

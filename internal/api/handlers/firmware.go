@@ -6,8 +6,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
+	xconfadmin "github.com/stepherg/devicemgr/internal/backend/xconfadmin"
 	"github.com/stepherg/devicemgr/internal/domain"
 	"github.com/stepherg/devicemgr/internal/observability"
 )
@@ -51,6 +53,11 @@ type FirmwareHandler struct {
 	client  FirmwareConfigClient
 	logger  *slog.Logger
 	metrics *observability.Metrics
+	// simple in-memory cache for listing configs
+	configsCache    []*domain.FirmwareConfig
+	configsCacheAt  time.Time
+	configsCacheTTL time.Duration
+	configsMu       sync.RWMutex
 }
 
 // NewFirmwareHandler creates a new firmware handler
@@ -59,6 +66,8 @@ func NewFirmwareHandler(client FirmwareConfigClient, logger *slog.Logger, metric
 		client:  client,
 		logger:  logger,
 		metrics: metrics,
+		// default TTL ensures quick repeated calls are served from memory
+		configsCacheTTL: 5 * time.Second,
 	}
 }
 
@@ -71,6 +80,21 @@ func (h *FirmwareHandler) ListFirmwareConfigs(w http.ResponseWriter, r *http.Req
 
 	h.logger.Info("listing firmware configs")
 
+	// Return cached value if present and not expired
+	h.configsMu.RLock()
+	cached := h.configsCache
+	cachedAt := h.configsCacheAt
+	h.configsMu.RUnlock()
+	if cached != nil && time.Since(cachedAt) < h.configsCacheTTL {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if err := json.NewEncoder(w).Encode(cached); err != nil {
+			h.logger.Error("failed to encode firmware configs response (cache)", "error", err)
+		}
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusOK, start)
+		return
+	}
+
 	configs, err := h.client.ListFirmwareConfigs(ctx)
 	if err != nil {
 		h.logger.Error("failed to list firmware configs", "error", err)
@@ -78,6 +102,12 @@ func (h *FirmwareHandler) ListFirmwareConfigs(w http.ResponseWriter, r *http.Req
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
+
+	// Update cache on success
+	h.configsMu.Lock()
+	h.configsCache = configs
+	h.configsCacheAt = time.Now()
+	h.configsMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -124,12 +154,53 @@ func (h *FirmwareHandler) CreateFirmwareConfig(w http.ResponseWriter, r *http.Re
 	start := time.Now()
 	ctx := r.Context()
 
-	var config domain.FirmwareConfig
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+	// Read raw body first so we can support both snake_case and camelCase fields
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		h.logger.Error("failed to read request body", "error", err)
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
+		return
+	}
+	// Flexible input struct accepting both naming conventions
+	var in struct {
+		ID                     string                 `json:"id"`
+		Description            string                 `json:"description"`
+		FirmwareVersionSnake   string                 `json:"firmware_version"`
+		FirmwareVersionCamel   string                 `json:"firmwareVersion"`
+		ApplicationTypeSnake   string                 `json:"application_type"`
+		ApplicationTypeCamel   string                 `json:"applicationType"`
+		Model                  string                 `json:"model"`
+		SupportedModelsSnake   []string               `json:"supported_models"`
+		SupportedModelIdsCamel []string               `json:"supportedModelIds"`
+		Properties             map[string]interface{} `json:"properties"`
+		FirmwareFilename       string                 `json:"firmwareFilename"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
 		h.logger.Error("invalid request body", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
+	}
+
+	// Map to domain
+	config := domain.FirmwareConfig{
+		ID:              in.ID,
+		Description:     in.Description,
+		FirmwareVersion: firstNonEmpty(in.FirmwareVersionSnake, in.FirmwareVersionCamel),
+		Model:           in.Model,
+		SupportedModels: coalesceSlice(in.SupportedModelsSnake, in.SupportedModelIdsCamel),
+		ApplicationType: firstNonEmpty(in.ApplicationTypeSnake, in.ApplicationTypeCamel),
+		Properties:      in.Properties,
+	}
+	if config.Properties == nil {
+		config.Properties = make(map[string]interface{})
+	}
+	// If top-level firmwareFilename provided, mirror into properties for transform to pick up
+	if in.FirmwareFilename != "" {
+		if _, ok := config.Properties["firmwareFilename"]; !ok {
+			config.Properties["firmwareFilename"] = in.FirmwareFilename
+		}
 	}
 
 	if config.ID == "" {
@@ -143,11 +214,23 @@ func (h *FirmwareHandler) CreateFirmwareConfig(w http.ResponseWriter, r *http.Re
 	config.UpdatedAt = time.Now()
 
 	if err := h.client.CreateFirmwareConfig(ctx, &config); err != nil {
+		// Propagate upstream status when available
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			h.logger.Error("failed to create firmware config", "status", he.StatusCode, "error", he.Body)
+			http.Error(w, he.Body, he.StatusCode)
+			h.recordMetrics(r.Method, r.URL.Path, he.StatusCode, start)
+			return
+		}
 		h.logger.Error("failed to create firmware config", "error", err)
-		http.Error(w, "Failed to create firmware config", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
+
+	// Invalidate cache after mutation
+	h.configsMu.Lock()
+	h.configsCache = nil
+	h.configsMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -163,12 +246,49 @@ func (h *FirmwareHandler) UpdateFirmwareConfig(w http.ResponseWriter, r *http.Re
 	start := time.Now()
 	ctx := r.Context()
 
-	var config domain.FirmwareConfig
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		h.logger.Error("failed to read request body", "error", err)
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
+		return
+	}
+	var in struct {
+		ID                     string                 `json:"id"`
+		Description            string                 `json:"description"`
+		FirmwareVersionSnake   string                 `json:"firmware_version"`
+		FirmwareVersionCamel   string                 `json:"firmwareVersion"`
+		ApplicationTypeSnake   string                 `json:"application_type"`
+		ApplicationTypeCamel   string                 `json:"applicationType"`
+		Model                  string                 `json:"model"`
+		SupportedModelsSnake   []string               `json:"supported_models"`
+		SupportedModelIdsCamel []string               `json:"supportedModelIds"`
+		Properties             map[string]interface{} `json:"properties"`
+		FirmwareFilename       string                 `json:"firmwareFilename"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
 		h.logger.Error("invalid request body", "error", err)
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		h.recordMetrics(r.Method, r.URL.Path, http.StatusBadRequest, start)
 		return
+	}
+
+	config := domain.FirmwareConfig{
+		ID:              in.ID,
+		Description:     in.Description,
+		FirmwareVersion: firstNonEmpty(in.FirmwareVersionSnake, in.FirmwareVersionCamel),
+		Model:           in.Model,
+		SupportedModels: coalesceSlice(in.SupportedModelsSnake, in.SupportedModelIdsCamel),
+		ApplicationType: firstNonEmpty(in.ApplicationTypeSnake, in.ApplicationTypeCamel),
+		Properties:      in.Properties,
+	}
+	if config.Properties == nil {
+		config.Properties = make(map[string]interface{})
+	}
+	if in.FirmwareFilename != "" {
+		if _, ok := config.Properties["firmwareFilename"]; !ok {
+			config.Properties["firmwareFilename"] = in.FirmwareFilename
+		}
 	}
 
 	if config.ID == "" {
@@ -182,11 +302,22 @@ func (h *FirmwareHandler) UpdateFirmwareConfig(w http.ResponseWriter, r *http.Re
 	config.UpdatedAt = time.Now()
 
 	if err := h.client.UpdateFirmwareConfig(ctx, &config); err != nil {
+		if he, ok := err.(*xconfadmin.HTTPStatusError); ok {
+			h.logger.Error("failed to update firmware config", "status", he.StatusCode, "error", he.Body)
+			http.Error(w, he.Body, he.StatusCode)
+			h.recordMetrics(r.Method, r.URL.Path, he.StatusCode, start)
+			return
+		}
 		h.logger.Error("failed to update firmware config", "error", err)
-		http.Error(w, "Failed to update firmware config", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
+
+	// Invalidate cache after mutation
+	h.configsMu.Lock()
+	h.configsCache = nil
+	h.configsMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -218,6 +349,11 @@ func (h *FirmwareHandler) DeleteFirmwareConfig(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// Invalidate cache after mutation
+	h.configsMu.Lock()
+	h.configsCache = nil
+	h.configsMu.Unlock()
+
 	w.WriteHeader(http.StatusNoContent)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusNoContent, start)
 }
@@ -239,8 +375,8 @@ func (h *FirmwareHandler) GetFirmwareConfigsByModel(w http.ResponseWriter, r *ht
 	configs, err := h.client.GetFirmwareConfigsByModel(ctx, modelID)
 	if err != nil {
 		h.logger.Error("failed to get firmware configs by model", "modelID", modelID, "error", err)
-		http.Error(w, "Failed to get firmware configs", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
 
@@ -271,8 +407,8 @@ func (h *FirmwareHandler) FilterFirmwareConfigs(w http.ResponseWriter, r *http.R
 	configs, err := h.client.FilterFirmwareConfigs(ctx, filter)
 	if err != nil {
 		h.logger.Error("failed to filter firmware configs", "error", err)
-		http.Error(w, "Failed to filter firmware configs", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
 
@@ -302,10 +438,15 @@ func (h *FirmwareHandler) BulkCreateFirmwareConfigs(w http.ResponseWriter, r *ht
 
 	if err := h.client.BulkCreateFirmwareConfigs(ctx, configs); err != nil {
 		h.logger.Error("failed to bulk create firmware configs", "error", err)
-		http.Error(w, "Failed to bulk create firmware configs", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
+
+	// Invalidate cache after mutation
+	h.configsMu.Lock()
+	h.configsCache = nil
+	h.configsMu.Unlock()
 
 	w.WriteHeader(http.StatusCreated)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusCreated, start)
@@ -328,16 +469,40 @@ func (h *FirmwareHandler) BulkUpdateFirmwareConfigs(w http.ResponseWriter, r *ht
 
 	if err := h.client.BulkUpdateFirmwareConfigs(ctx, configs); err != nil {
 		h.logger.Error("failed to bulk update firmware configs", "error", err)
-		http.Error(w, "Failed to bulk update firmware configs", http.StatusInternalServerError)
-		h.recordMetrics(r.Method, r.URL.Path, http.StatusInternalServerError, start)
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		h.recordMetrics(r.Method, r.URL.Path, http.StatusServiceUnavailable, start)
 		return
 	}
+
+	// Invalidate cache after mutation
+	h.configsCache = nil
 
 	w.WriteHeader(http.StatusOK)
 	h.recordMetrics(r.Method, r.URL.Path, http.StatusOK, start)
 }
 
 // ========== Firmware Rule Handlers (continued in next section) ==========
+
+// firstNonEmpty returns the first non-empty string among inputs
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// coalesceSlice returns a if it has elements, otherwise b
+func coalesceSlice(a, b []string) []string {
+	if len(a) > 0 {
+		return a
+	}
+	if len(b) > 0 {
+		return b
+	}
+	return nil
+}
 
 // ListFirmwareRules handles GET /api/v1/firmware/rules
 func (h *FirmwareHandler) ListFirmwareRules(w http.ResponseWriter, r *http.Request) {

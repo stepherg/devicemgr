@@ -19,6 +19,7 @@ go.work
 /bin/
 __debug_*
 node_modules/
+external_source/
 
 # Dependency directories (tool dependencies)
 vendor/

@@ -365,17 +365,19 @@ func (h *DeviceHandler) GetDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check Redis cache for enriched data (model, firmware_version)
-	cachedDevice, err := h.registry.Get(ctx, normalizedID)
-	if err == nil && cachedDevice != nil {
-		// Use cached model and firmware if available
-		if cachedDevice.Model != "" {
-			dev.Model = cachedDevice.Model
-		}
-		if cachedDevice.FirmwareVersion != "" {
-			dev.FirmwareVersion = cachedDevice.FirmwareVersion
-		}
-		if !cachedDevice.FirstSeen.IsZero() {
-			dev.FirstSeen = cachedDevice.FirstSeen
+	if h.registry != nil {
+		cachedDevice, err := h.registry.Get(ctx, normalizedID)
+		if err == nil && cachedDevice != nil {
+			// Use cached model and firmware if available
+			if cachedDevice.Model != "" {
+				dev.Model = cachedDevice.Model
+			}
+			if cachedDevice.FirmwareVersion != "" {
+				dev.FirmwareVersion = cachedDevice.FirmwareVersion
+			}
+			if !cachedDevice.FirstSeen.IsZero() {
+				dev.FirstSeen = cachedDevice.FirstSeen
+			}
 		}
 	}
 
